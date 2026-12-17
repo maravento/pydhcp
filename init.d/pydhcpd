@@ -29,9 +29,6 @@ NAME=pydhcpd
 # Defaults; may be overridden from DEFAULTS_FILE below.
 DAEMON=/usr/bin/python3
 DAEMON_ARGS=/etc/pydhcp/core/pydhcpd.py
-# Fixed, not read from DEFAULTS_FILE: pyleases.sh and the Webmin module
-# carry this path hardcoded too, so one location, always.
-LOG_FILE="/var/log/pydhcp.log"
 # Fixed, not read from DEFAULTS_FILE: systemd owns this path via
 # RuntimeDirectory=pydhcp, and start_daemon() creates it below when there
 # is no systemd. One location, always.

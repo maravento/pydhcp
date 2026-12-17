@@ -885,7 +885,8 @@ main() {
 
     while true; do
         show_menu
-        read -r menu_option
+        read -r menu_option \
+            || abort "cannot read menu option -abort"
         echo ""
         menu_option="${menu_option//[[:space:]]/}"
         [[ -z "$menu_option" ]] && menu_option="3"

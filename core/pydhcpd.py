@@ -204,7 +204,7 @@ _UH_MAC = re.compile(r'^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$')
 # pydhcp.env is the single source of truth for two distinct groups of keys,
 # both read directly here (the file is never sourced/eval'd, so a tampered
 # pydhcp.env cannot execute code):
-# 1. Bootstrap values -- the equivalent of the old /etc/default/isc-dhcp-server
+#   1. Bootstrap values -- the equivalent of the old /etc/default/isc-dhcp-server
 #      (config and leases paths, interface, user/group). Shared with
 #      pyleases.sh/pywebmin.sh.
 #   2. pydhcp's own extra features, with no isc-dhcp-server/dhcpd.conf
@@ -637,6 +637,9 @@ class DHCPConfig:
             subnet_only += body[cursor:pool_m.start()]
             raw_pools.append(text)
             cursor = pool_m.end() + len(text) + 1
+
+        if re.search(r'\brange\s', subnet_only):
+            log.warning("range outside pool ignored -alert")
 
         m = re.search(r'min-lease-time\s+(\d+)\s*;', subnet_only)
         if m:
@@ -1590,6 +1593,22 @@ class DHCPServer:
         if snapshot is not None:
             self.leases._save_snapshot(snapshot)
 
+    def _check_interface(self):
+        # Warn only: the daemon keeps listening and serves once the LAN is back
+        try:
+            with open(f"/sys/class/net/{self.interface}/operstate") as state:
+                link_up = state.read().strip() == "up"
+        except OSError:
+            link_up = False
+        if not link_up:
+            log.warning("Interface %.15s not UP -alert", self.interface)
+        try:
+            # 0x8915 is SIOCGIFADDR: it fails when the interface has no IPv4
+            fcntl.ioctl(self.sock, 0x8915,
+                        struct.pack("256s", self.interface.encode()))
+        except OSError:
+            log.warning("Interface %.15s has no IPv4 -alert", self.interface)
+
     def start(self):
         if not self.interface:
             log.error("No interface configured -abort")
@@ -1623,6 +1642,7 @@ class DHCPServer:
             log.error("Raw socket failed on %.15s -abort", self.interface)
             sys.exit(1)
 
+        self._check_interface()
         self.running = True
         log.info("Listening on %s (DHCP port %d)",
                  self.interface, DHCP_SERVER_PORT)
@@ -1635,8 +1655,18 @@ class DHCPServer:
             try:
                 frame, _ = self.raw_sock.recvfrom(65535)
             except socket.timeout:
-                continue
-            except OSError:
+                # A removed interface only shows as a lost socket binding
+                if self.raw_sock.getsockname()[0] == self.interface:
+                    continue
+                log.error("Interface %.15s lost -abort", self.interface)
+                self.exit_code = 1
+                break
+            except OSError as exc:
+                if exc.errno == errno.ENETDOWN:
+                    log.warning("Interface %.15s down -alert", self.interface)
+                    continue
+                log.error("Raw socket failed on %.15s -abort", self.interface)
+                self.exit_code = 1
                 break
 
             if len(frame) < 14:
@@ -1739,9 +1769,8 @@ class DHCPServer:
         else:
             # Relayed traffic: a genuine relay agent increments hops and
             # sources the frame from giaddr itself. Reject anything else, so
-            # the server
-            # cannot be steered into replying to an arbitrary giaddr (UDP
-            # reflection) nor used to bypass the chaddr check above.
+            # the server cannot be steered into replying to an arbitrary
+            # giaddr (UDP reflection) nor used to bypass the chaddr check above.
             if pkt.get("hops", 0) < 1 or dhcp_giaddr != src_ip:
                 log.warning("Spoofed relay from %.15s -alert", src_ip)
                 return
@@ -2094,8 +2123,7 @@ def test_config(config_path):
         config.load(config_path)
         # server-identifier is mandatory to start the daemon (checked in
         # main()); validate it here too so -t does not report OK on a config
-        # that would
-        # then fail at real startup.
+        # that would then fail at real startup.
         if not config.server_id:
             log.error("server-identifier missing in config -abort")
             return False

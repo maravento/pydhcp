@@ -73,7 +73,7 @@ FILE: README.md
 | Component | Requirements | Requisitos |
 |---|---|---|
 | Daemon | Python 3.8+ and systemd | Python 3.8+ y systemd |
-| Installer packages | `python3-yaml`, `python3`, `systemd`, `iproute2`, `passwd`, `util-linux`, `coreutils`, `grep`, `sed`, `iputils-ping`, `findutils`, `libc-bin`, `logrotate`, `curl`, `zip`, `cron`, `perl`, `ncurses-bin`, `unbound`, `openssl`, `diffutils`. `--install` and `--update` install the missing ones | `--install` y `--update` instalan los paquetes que falten |
+| Installer packages | `python3-yaml`, `python3`, `systemd`, `iproute2`, `passwd`, `util-linux`, `coreutils`, `grep`, `sed`, `iputils-ping`, `findutils`, `libc-bin`, `logrotate`, `curl`, `zip`, `unzip`, `cron`, `perl`, `ncurses-bin`, `unbound`, `openssl`, `diffutils`. `--install` and `--update` install the missing ones | `--install` y `--update` instalan los paquetes que falten |
 | Awk | A POSIX-compatible `awk` command must be available before installation and tool execution; no implementation is imposed | Debe existir un comando `awk` compatible con POSIX antes de instalar o ejecutar herramientas; no se impone una implementación |
 | Optional WPAD | `apache2`, `apache2-bin`, `apache2-data`, `apache2-doc`, `apache2-utils`; the installer installs missing packages | `apache2`, `apache2-bin`, `apache2-data`, `apache2-doc`, `apache2-utils`. El instalador instala los paquetes ausentes |
 | Optional Webmin module | Webmin, Perl and `ncurses-bin`, in addition to the shared command dependencies | Webmin, Perl y `ncurses-bin`, además de las dependencias de comandos compartidas |
@@ -104,7 +104,7 @@ pydhcp/                           # deployed to: /etc/pydhcp [1770 root:pydhcpd]
 │   └── pydhcpd.service           # deployed to: /etc/systemd/system/pydhcpd.service [0644 root:root]
 ├── tools/                        # administrative tools [0755 root:root]
 │   ├── pydhcpenv.sh              # shared Bash configuration reader [0644 root:root]
-│   ├── pybk.sh                   # configuration backup [0750 root:root]
+│   ├── pybk.sh                   # configuration backup and restore [0750 root:root]
 │   ├── pyleases.sh               # reconciles DHCP leases and ACLs [0750 root:root]
 │   └── pywebmin.sh               # optional Webmin installer [0750 root:root]
 └── pysetup.sh                    # installer, updater and uninstaller
@@ -124,11 +124,15 @@ etc/
 │   └── pydhcp                    # configuration backups [0700 root:root]
 ├── cron.d/
 │   ├── pydhcp                    # scheduled tasks [0644 root:root]
-│   └── pydhcp.lock               # cron writer lock [0600 root:root]
+│   ├── pydhcp.lock               # cron writer lock [0600 root:root]
+│   └── serviceswatch             # shared watchdog task [0644 root:root]
 ├── default/
 │   └── unbound                   # daemon options written by the installer
 ├── logrotate.d/
-│   └── pydhcp                    # log rotation policy [0644 root:root]
+│   ├── pydhcp                    # log rotation policy [0644 root:root]
+│   └── serviceswatch             # shared watchdog log rotation [0644 root:root]
+├── scr/
+│   └── serviceswatch.sh          # shared services watchdog, downloaded from vault [0750 root:root]
 ├── systemd/system/
 │   ├── pydhcpd.service           # DHCP service [0644 root:root]
 │   ├── pydhcp-dns.service        # DNS name publication [0644 root:root]
@@ -144,7 +148,8 @@ var/
 │       ├── publish.lock          # serializes configuration and name publication
 │       └── records.json          # records owned by pydns.py
 ├── log/
-│   └── pydhcp.log                # shared DHCP log [0640 pydhcpd:pydhcpd]
+│   ├── pydhcp.log                # shared DHCP log [0640 pydhcpd:pydhcpd]
+│   └── serviceswatch.log         # shared watchdog log [0640 root:adm after rotation]
 └── www/
     └── wpad/                     # optional WPAD document root [0755 www-data:www-data]
         └── wpad.pac              # generated proxy configuration [0644 www-data:www-data]
@@ -237,7 +242,7 @@ sudo bash pysetup.sh --help   # or -h
 | `not authoritative;` | ✅ | The only way to disable authoritative mode | Única forma de desactivar el modo autoritativo |
 | `server-identifier IP;` | ✅ | Mandatory: the daemon refuses to start without it | Obligatoria: el demonio no arranca sin ella |
 | `cleanup-interval N;` | ✅ | Seconds between expired-lease sweeps | Segundos entre barridos de concesiones expiradas |
-| `abandon-lease-time N;` | ✅ | Seconds an IP is held out of the pool after a DHCPDECLINE | Segundos que una IP queda fuera del pool tras un DHCPDECLINE |
+| `abandon-lease-time N;` | ✅ | Seconds an IP is held out of the pool after a DHCPDECLINE or a `ping-check` conflict | Segundos que una IP queda fuera del pool tras un DHCPDECLINE o un conflicto de `ping-check` |
 | `deny duplicates;` | ✅ | Re-offers the MAC's existing pool lease on DISCOVER while the first pool admitting that MAC contains it | Al recibir DISCOVER, vuelve a ofrecer la concesión vigente del pool si pertenece al primer pool que admite esa MAC |
 | `deny declines;` | ✅ | Ignores DHCPDECLINE messages | Ignora mensajes DHCPDECLINE |
 | `ping-check true\|false;` | ✅ | Enabled by default in the shipped config, unlike isc | Activado por defecto en la configuración que se entrega, al revés que isc |
@@ -413,8 +418,8 @@ sudo bash pysetup.sh --help   # or -h
 | `pydhcpd.py` | ✅ | ✅ | Overwritten on update; removed on uninstall | Se sobrescribe al actualizar; se elimina al desinstalar |
 | `pydns.py` | ✅ | ✅ | Overwritten on update; removed on uninstall | Se sobrescribe al actualizar; se elimina al desinstalar |
 | `pydhcp-dns.service` | ✅ | ✅ | Overwritten on update; removed on uninstall | Se sobrescribe al actualizar; se elimina al desinstalar |
-| `pydhcp-dns.path` | ✅ | ✅ | Overwritten on update; removed on uninstall | Se sobrescribe al actualizar; se elimina al desinstalar |
-| `pydhcp-dns.timer` | ✅ | ✅ | Overwritten on update; removed on uninstall | Se sobrescribe al actualizar; se elimina al desinstalar |
+| `pydhcp-dns.path` | ✅ | ✅ | Overwritten, enabled and started on update; removed on uninstall | Se sobrescribe, se habilita y se inicia al actualizar; se elimina al desinstalar |
+| `pydhcp-dns.timer` | ✅ | ✅ | Overwritten, enabled and started on update; removed on uninstall | Se sobrescribe, se habilita y se inicia al actualizar; se elimina al desinstalar |
 | `pydhcpd.service` | ✅ | ✅ | Overwritten on update; removed on uninstall | Se sobrescribe al actualizar; se elimina al desinstalar |
 | `init.d/pydhcpd` | ✅ | ✅ | Overwritten on update; removed on uninstall | Se sobrescribe al actualizar; se elimina al desinstalar |
 | `tools/pybk.sh` | ✅ | ✅ | Overwritten on update; removed on uninstall, after its cron entry | Se sobrescribe al actualizar; se elimina al desinstalar, después de su entrada de cron |
@@ -424,7 +429,8 @@ sudo bash pysetup.sh --help   # or -h
 | `pydhcpd.conf` | ⛔ | ✅ | Preserved on update; removed on uninstall | Se conserva al actualizar; se elimina al desinstalar |
 | `pydhcpd.leases` | ⛔ | ✅ | Preserved on update; removed on uninstall | Se conserva al actualizar; se elimina al desinstalar |
 | `pydhcp.env` | ⛔ | ✅ | Preserved on update; removed on uninstall | Se conserva al actualizar; se elimina al desinstalar |
-| `/var/log/pydhcp.log` | ⛔ | ✅ | Shared by the daemon, `tools/pyleases.sh` and `tools/pybk.sh`; `pysetup.sh` only creates it. Preserved on update; removed on uninstall | Lo comparten el demonio, `tools/pyleases.sh` y `tools/pybk.sh`; `pysetup.sh` solo lo crea. Se conserva al actualizar; se elimina al desinstalar |
+| `/var/log/pydhcp.log` | ⛔ | ✅ | Shared by the daemon, `tools/pyleases.sh` and `tools/pybk.sh`; `pysetup.sh` only creates it, and `pyleases.sh` recreates it if it is missing. Preserved on update; removed on uninstall | Lo comparten el demonio, `tools/pyleases.sh` y `tools/pybk.sh`; `pysetup.sh` solo lo crea, y `pyleases.sh` lo vuelve a crear si falta. Se conserva al actualizar; se elimina al desinstalar |
+| `/etc/scr/serviceswatch.sh` | ✅ | ✅ | Shared services watchdog. Replaced on update; removed on uninstall only if Proxymon, SMBStack and UHM are not installed | Vigilante compartido de servicios. Se reemplaza al actualizar; se elimina al desinstalar solo si Proxymon, SMBStack y UHM no están instalados |
 | `/etc/logrotate.d/pydhcp` | ✅ | ✅ | Policy rewritten on update; removed on uninstall | La política se reescribe al actualizar; se elimina al desinstalar |
 | System user and group `pydhcpd` | ⛔ | ✅ | Preserved on update; removed on uninstall | Se conservan al actualizar; se eliminan al desinstalar |
 | `/etc/pydhcp/acl/blockdhcp.txt` | ⛔ | ⛔ | pydhcp's own block list. Preserved on update, with owner and mode repaired; preserved on uninstall | Lista de bloqueo propia de pydhcp. Se conserva al actualizar, con propietario y permisos reparados; se conserva al desinstalar |
@@ -489,10 +495,10 @@ sudo tail -f /var/log/pydhcp.log
 <table width="100%">
   <tr>
     <td style="width: 50%; vertical-align: top;">
-      Before selecting the LAN, the installer aborts if <code>bind9</code>, <code>pdns-recursor</code>, <code>isc-dhcp-server</code>, <code>kea-dhcp4-server</code> or <code>udhcpd</code> is installed, or if UDP 67 is in use. It warns if <code>dnsmasq</code> is installed. It also warns, without aborting, if the WPAD port (TCP 18800) is in use. The installer lists the interfaces with an UP link and a global IPv4 address and asks which one is the LAN, even when there is only one. If that LAN has several IPv4 addresses, it asks which one to use. Enter does not select any option; an empty or invalid answer repeats the question. It shows the selected IPv4 settings and asks whether to keep them, or asks for a new static IPv4 and netmask. The installer calculates subnet, mask and broadcast from its actual prefix. It then asks for the pool range, DNS1/DNS2 upstream servers, local domain, cleanup interval and optional WPAD deployment. DHCP advertises the selected server IP as DNS.
+      Before selecting the LAN, the installer aborts if <code>bind9</code>, <code>pdns-recursor</code>, <code>isc-dhcp-server</code>, <code>kea-dhcp4-server</code> or <code>udhcpd</code> is installed, or if UDP 67 is in use. It also aborts if another DNS server uses port 53 on <code>127.0.0.1</code> or on all addresses; <code>systemd-resolved</code> and an existing Unbound do not count. It warns if <code>dnsmasq</code> is installed. It also warns, without aborting, if the WPAD port (TCP 18800) is in use. The installer lists the interfaces with an UP link and a global IPv4 address and asks which one is the LAN, even when there is only one. If that LAN has several IPv4 addresses, it asks which one to use. Enter does not select any option; an empty or invalid answer repeats the question. It shows the selected IPv4 settings and asks whether to keep them, or asks for a new static IPv4 and netmask. The installer calculates subnet, mask and broadcast from its actual prefix. It then asks for the pool range, DNS1/DNS2 upstream servers, local domain, cleanup interval and optional WPAD deployment. DHCP advertises the selected server IP as DNS.
     </td>
     <td style="width: 50%; vertical-align: top;">
-      Antes de seleccionar la LAN, el instalador aborta si están instalados <code>bind9</code>, <code>pdns-recursor</code>, <code>isc-dhcp-server</code>, <code>kea-dhcp4-server</code> o <code>udhcpd</code>, o si UDP 67 está en uso. Avisa si <code>dnsmasq</code> está instalado. También avisa, sin abortar, si el puerto de WPAD (TCP 18800) está en uso. El instalador enumera las interfaces con enlace UP e IPv4 global y pregunta cuál es la LAN, incluso si solo hay una. Si esa LAN tiene varias IPv4, pregunta cuál utilizar. Enter no selecciona ninguna opción; una respuesta vacía o inválida repite la pregunta. Muestra la configuración IPv4 elegida y pregunta si la conserva, o solicita una nueva IPv4 estática y su máscara. Calcula subred, máscara y difusión desde su prefijo real. Después solicita el rango del pool, DNS1/DNS2 externos, dominio local, intervalo de limpieza y despliegue opcional de WPAD. DHCP anuncia la IP seleccionada del servidor como DNS.
+      Antes de seleccionar la LAN, el instalador aborta si están instalados <code>bind9</code>, <code>pdns-recursor</code>, <code>isc-dhcp-server</code>, <code>kea-dhcp4-server</code> o <code>udhcpd</code>, o si UDP 67 está en uso. También aborta si otro servidor DNS usa el puerto 53 en <code>127.0.0.1</code> o en todas las direcciones; <code>systemd-resolved</code> y un Unbound existente no cuentan. Avisa si <code>dnsmasq</code> está instalado. También avisa, sin abortar, si el puerto de WPAD (TCP 18800) está en uso. El instalador enumera las interfaces con enlace UP e IPv4 global y pregunta cuál es la LAN, incluso si solo hay una. Si esa LAN tiene varias IPv4, pregunta cuál utilizar. Enter no selecciona ninguna opción; una respuesta vacía o inválida repite la pregunta. Muestra la configuración IPv4 elegida y pregunta si la conserva, o solicita una nueva IPv4 estática y su máscara. Calcula subred, máscara y difusión desde su prefijo real. Después solicita el rango del pool, DNS1/DNS2 externos, dominio local, intervalo de limpieza y despliegue opcional de WPAD. DHCP anuncia la IP seleccionada del servidor como DNS.
     </td>
   </tr>
 </table>
@@ -696,7 +702,7 @@ sudo ls -l /etc/pydhcp/core/ /etc/pydhcp/pydhcp.env /var/log/pydhcp.log
 
 | Operation | Description | Descripción |
 |---|---|---|
-| Installation | Optional; Yes is the default. Uses TCP 18800. If WPAD is chosen, the installer aborts before deployment if `nginx`, `lighttpd` or `caddy` is installed, or if the port is in use | Es opcional. La respuesta predeterminada es Sí. Utiliza TCP 18800. Si se elige WPAD, el instalador aborta antes del despliegue si están instalados `nginx`, `lighttpd` o `caddy`, o si el puerto está en uso |
+| Installation | Optional. Enter accepts WPAD. Answer No to skip it. If setup cannot read the answer, installation stops. Uses TCP 18800. If WPAD is chosen, the installer aborts before deployment if `nginx`, `lighttpd` or `caddy` is installed, or if the port is in use | Es opcional. Enter acepta WPAD. Responda No para omitirlo. Si el instalador no puede leer la respuesta, la instalación se detiene. Utiliza TCP 18800. Si se elige WPAD, el instalador aborta antes del despliegue si están instalados `nginx`, `lighttpd` o `caddy`, o si el puerto está en uso |
 | Apache preparation | Installs missing `apache2`, `apache2-bin`, `apache2-data`, `apache2-doc` and `apache2-utils`. Then always reinstalls `apache2-doc`. Enables `alias`, `mime` and the Apache service | Instala `apache2`, `apache2-bin`, `apache2-data`, `apache2-doc` y `apache2-utils` si faltan. Después siempre reinstala `apache2-doc`. Habilita `alias`, `mime` y el servicio Apache |
 | Files | Writes `/var/www/wpad/wpad.pac`; installs and enables `/etc/apache2/sites-available/wpad.conf`; adds `Listen SERVER_IP:18800` when needed | Escribe `/var/www/wpad/wpad.pac`. Instala y habilita `/etc/apache2/sites-available/wpad.conf`. Añade `Listen SERVER_IP:18800` si hace falta |
 | Startup | Tests Apache configuration, reloads Apache if active or starts it otherwise, then probes the PAC URL. A deployment failure aborts installation | Comprueba la configuración de Apache. Lo recarga si está activo o lo inicia si está detenido. Después consulta la URL PAC. Un fallo del despliegue detiene la instalación |
@@ -823,10 +829,10 @@ sudo bash tools/pyleases.sh
 <table width="100%">
   <tr>
     <td style="width: 50%; vertical-align: top;">
-      Creates <code>pybk_&lt;TIMESTAMP&gt;.zip</code> in <code>BACKUP_DIR</code>, which must be <code>/etc/bak/pydhcp</code>. It includes the installation tree, administrator MAC lists, pydhcp's blocked-MAC list, systemd units (<code>pydhcpd</code>, <code>pydhcp-dns</code>), Unbound configuration (<code>/etc/unbound</code>, <code>/etc/default/unbound</code>), DNS state (<code>/var/lib/pydhcp-dns</code>), init.d script, logrotate configuration, cron file and Webmin module. It also includes existing WPAD files and Apache’s <code>ports.conf</code>. Missing paths are skipped. The archive uses paths relative to <code>/</code>. It reads <code>BACKUP_DIR</code> from <code>pydhcp.env</code>. Any other value aborts before anything is created, written or deleted. The directory is exclusive to <code>pybk.sh</code>. After publishing the archive, the script deletes entries whose names do not match <code>pybk_*.zip</code> and keeps the three most recent archives.
+      Creates <code>pybk_&lt;TIMESTAMP&gt;.zip</code> in <code>BACKUP_DIR</code>, which must be <code>/etc/bak/pydhcp</code>. It includes the installation tree, administrator MAC lists, pydhcp's blocked-MAC list, systemd units (<code>pydhcpd</code>, <code>pydhcp-dns</code>), Unbound configuration (<code>/etc/unbound</code>, <code>/etc/default/unbound</code>), DNS state (<code>/var/lib/pydhcp-dns</code>), init.d script, logrotate configuration, cron file and Webmin module. It also includes existing WPAD files and Apache’s <code>ports.conf</code>. Missing paths are skipped. The archive uses paths relative to <code>/</code>. It reads <code>BACKUP_DIR</code> from <code>pydhcp.env</code>. Any other value aborts before anything is created, written or deleted. The directory is exclusive to <code>pybk.sh</code>. After publishing the archive, the script deletes entries whose names do not match <code>pybk_YYYYMMDD_HHMMSS.zip</code> and keeps the three most recent archives.
     </td>
     <td style="width: 50%; vertical-align: top;">
-      Crea <code>pybk_&lt;TIMESTAMP&gt;.zip</code> en <code>BACKUP_DIR</code>, que debe ser <code>/etc/bak/pydhcp</code>. Incluye la instalación, las listas MAC del administrador, la lista de MAC bloqueadas de pydhcp, las unidades systemd (<code>pydhcpd</code>, <code>pydhcp-dns</code>), la configuración de Unbound (<code>/etc/unbound</code>, <code>/etc/default/unbound</code>), el estado DNS (<code>/var/lib/pydhcp-dns</code>), el script init.d, logrotate, cron y el módulo Webmin. También incluye los archivos WPAD existentes y <code>ports.conf</code> de Apache. Omite las rutas ausentes. El comprimido utiliza rutas relativas a <code>/</code>. Lee <code>BACKUP_DIR</code> de <code>pydhcp.env</code>. Cualquier otro valor aborta antes de crear, escribir o borrar nada. El directorio es exclusivo de <code>pybk.sh</code>. Tras publicar el comprimido, el script elimina las entradas cuyo nombre no coincida con <code>pybk_*.zip</code> y conserva los tres comprimidos más recientes.
+      Crea <code>pybk_&lt;TIMESTAMP&gt;.zip</code> en <code>BACKUP_DIR</code>, que debe ser <code>/etc/bak/pydhcp</code>. Incluye la instalación, las listas MAC del administrador, la lista de MAC bloqueadas de pydhcp, las unidades systemd (<code>pydhcpd</code>, <code>pydhcp-dns</code>), la configuración de Unbound (<code>/etc/unbound</code>, <code>/etc/default/unbound</code>), el estado DNS (<code>/var/lib/pydhcp-dns</code>), el script init.d, logrotate, cron y el módulo Webmin. También incluye los archivos WPAD existentes y <code>ports.conf</code> de Apache. Omite las rutas ausentes. El comprimido utiliza rutas relativas a <code>/</code>. Lee <code>BACKUP_DIR</code> de <code>pydhcp.env</code>. Cualquier otro valor aborta antes de crear, escribir o borrar nada. El directorio es exclusivo de <code>pybk.sh</code>. Tras publicar el comprimido, el script elimina las entradas cuyo nombre no coincida con <code>pybk_YYYYMMDD_HHMMSS.zip</code> y conserva los tres comprimidos más recientes.
     </td>
   </tr>
 </table>
@@ -836,10 +842,27 @@ sudo bash tools/pyleases.sh
 | `sudo bash tools/pybk.sh` | Create a backup now | Crear una copia ahora |
 | `sudo bash tools/pybk.sh --install` | Register the `@monthly` cron entry | Registrar la entrada mensual en cron |
 | `sudo bash tools/pybk.sh --uninstall` | Remove the cron entry, keeping the archives | Quitar la entrada de cron, conservando los comprimidos |
+| `sudo bash tools/pybk.sh --restore` | Restore a backup chosen from the list | Restaurar una copia elegida de la lista |
 
-> `BACKUP_DIR` must be `/etc/bak/pydhcp`. Do not store other files there, because `pybk.sh` deletes them. Inspect the archive before restoring it manually.
+> `BACKUP_DIR` must be `/etc/bak/pydhcp`. Do not store other files there, because `pybk.sh` deletes them.
 >
-> `BACKUP_DIR` debe ser `/etc/bak/pydhcp`. No guarde otros archivos ahí, porque `pybk.sh` los elimina. Revise el comprimido antes de restaurarlo manualmente.
+> `BACKUP_DIR` debe ser `/etc/bak/pydhcp`. No guarde otros archivos ahí, porque `pybk.sh` los elimina.
+
+##### Restore
+
+| Description | Descripción |
+|---|---|
+| **Steps**. `--restore` lists the backups by date and asks you to choose one; Enter cancels. It shows what it replaces and asks you to type `RESTORE`. It then makes a new backup and stops if that fails. PyDHCP must be installed. It works even if `pydhcp.env` is missing or damaged. | **Pasos**. `--restore` lista las copias por fecha y pide elegir una; Enter cancela. Muestra lo que reemplaza y pide escribir `RESTORE`. Después crea una copia nueva y se detiene si falla. PyDHCP debe estar instalado. Funciona aunque `pydhcp.env` falte o esté dañado. |
+| **Restored**. `/etc/pydhcp`, the `mac-*.txt` lists of `ACL_PATH`, the systemd units, the init.d script, the logrotate and cron files, `forward.conf` and `/etc/default/unbound`. Other projects that read the `mac-*.txt` lists also see the change. | **Se restaura**. `/etc/pydhcp`, las listas `mac-*.txt` de `ACL_PATH`, las unidades systemd, el script init.d, los archivos de logrotate y cron, `forward.conf` y `/etc/default/unbound`. Otros proyectos que leen las listas `mac-*.txt` también ven el cambio. |
+| **Only if installed now**. WPAD and the Webmin module. Otherwise they are skipped and reported. | **Solo si están instalados ahora**. WPAD y el módulo de Webmin. Si no, se omiten y se informa. |
+| **Not restored**. `pybk.sh`, the rest of `/etc/unbound`, the DNS state and Apache's `ports.conf`. The current leases are kept; those in the backup are used only if the current list is empty. Files that exist now and are not in the backup are kept. | **No se restaura**. `pybk.sh`, el resto de `/etc/unbound`, el estado DNS y `ports.conf` de Apache. Se conservan las concesiones actuales; las de la copia solo se usan si la lista actual está vacía. Los archivos que existen hoy y no están en la copia se conservan. |
+| **Refused**. A damaged backup, one with unexpected files, one whose `pydhcp.env` is invalid or has another `BACKUP_DIR`, or one whose `SERVER_IP` is not on its `INTERFACESv4` interface on this server. | **Se rechaza**. Una copia dañada, una con archivos inesperados, una cuyo `pydhcp.env` es inválido o tiene otro `BACKUP_DIR`, o una cuya `SERVER_IP` no está en su interfaz `INTERFACESv4` en este servidor. |
+| **Interruption**. DHCP stops for a few seconds. If the restore fails after that, the message says what to do: repeat it, or choose the newest backup. After a failed restore the chosen backup is kept, so there can be more than three until the next one that ends well. | **Interrupción**. DHCP se detiene unos segundos. Si la restauración falla después, el mensaje indica qué hacer: repetirla o elegir la copia más nueva. Tras una restauración fallida se conserva la copia elegida; puede haber más de tres hasta la siguiente que termine bien. |
+| **After a failed update**. A failed `pysetup.sh --update` leaves the project cron file paused. `--restore` activates it again. Choose a backup made before the failure: one made during the pause does not include the cron file. `--restore` does not run while `pysetup.sh` is running. | **Después de una actualización fallida**. Un `pysetup.sh --update` fallido deja en pausa el archivo cron del proyecto. `--restore` lo activa de nuevo. Elija una copia anterior al fallo: una hecha durante la pausa no incluye el archivo cron. `--restore` no se ejecuta mientras `pysetup.sh` esté en marcha. |
+
+> If uhm manages `pydhcpd.conf`, the restored file stays in use until `uhmleases.sh` generates it again.
+>
+> Si uhm gestiona `pydhcpd.conf`, el archivo restaurado se usa hasta que `uhmleases.sh` lo genere de nuevo.
 
 ##### Backup Contents
 
@@ -895,6 +918,29 @@ sudo bash tools/pywebmin.sh --uninstall
 > Requires a local user with sudo access; install aborts if none is found. Access is granted to the Webmin `root` account and to that user. For any other Webmin user, grant it from **Webmin → Webmin Users**.
 >
 > Requiere un usuario local con sudo; la instalación aborta si no se encuentra ninguno. El acceso se concede a la cuenta `root` de Webmin y a ese usuario. Para cualquier otro usuario de Webmin, concederlo desde **Webmin → Webmin Users**.
+
+### serviceswatch
+
+<table width="100%">
+  <tr>
+    <td style="width: 50%; vertical-align: top;">
+      <code>serviceswatch.sh</code> restarts stopped services. It is shared by PyDHCP, Proxymon, SMBStack and UHM, and a server has only one copy in <code>/etc/scr/</code>. Cron runs it every minute.<br><br>For PyDHCP it checks <code>pydhcpd</code>, <code>unbound</code>, <code>pydhcp-dns.path</code>, <code>pydhcp-dns.timer</code> and <code>apache2</code>. It leaves <code>pydhcpd</code> alone while <code>pyleases.sh</code> reloads it. It ignores services that are missing or disabled.<br><br>If a restart fails, it waits ten minutes before trying that service again. It does nothing while a project update is in progress.<br><br>The installer downloads it from <a href="https://raw.githubusercontent.com/maravento/vault/master/scripts/bash/serviceswatch.sh">vault</a> only if it is missing, and <code>--update</code> replaces it with the current version. If the download fails, the installer warns and continues; run <code>--update</code> later to get it. Uninstalling removes it only when none of the four projects remains.
+    </td>
+    <td style="width: 50%; vertical-align: top;">
+      <code>serviceswatch.sh</code> levanta los servicios detenidos. Lo comparten PyDHCP, Proxymon, SMBStack y UHM, y un servidor tiene una sola copia en <code>/etc/scr/</code>. Cron lo ejecuta cada minuto.<br><br>Para PyDHCP revisa <code>pydhcpd</code>, <code>unbound</code>, <code>pydhcp-dns.path</code>, <code>pydhcp-dns.timer</code> y <code>apache2</code>. No toca <code>pydhcpd</code> mientras <code>pyleases.sh</code> lo recarga. Ignora los servicios que no existen o están deshabilitados.<br><br>Si un reinicio falla, espera diez minutos antes de volver a intentarlo con ese servicio. No hace nada mientras se actualiza un proyecto.<br><br>El instalador lo descarga de <a href="https://raw.githubusercontent.com/maravento/vault/master/scripts/bash/serviceswatch.sh">vault</a> solo si no existe, y <code>--update</code> lo reemplaza por la versión actual. Si la descarga falla, el instalador avisa y continúa; ejecute <code>--update</code> después para obtenerlo. La desinstalación lo quita solo cuando no queda ninguno de los cuatro proyectos.
+    </td>
+  </tr>
+</table>
+
+```text
+# /var/log/serviceswatch.log
+2026-12-16 11:08:01 WARNING: pydhcpd is down -alert
+2026-12-16 11:08:02 INFO: pydhcpd restarted -fixed
+```
+
+> To stop a service for maintenance, disable it too: `sudo systemctl disable --now pydhcpd`. Otherwise it starts again within a minute.
+>
+> Para detener un servicio por mantenimiento, deshabilítalo también: `sudo systemctl disable --now pydhcpd`. De lo contrario, vuelve a arrancar en un minuto.
 
 ### Rogue DHCP defense
 
@@ -1001,12 +1047,17 @@ iptables -A OUTPUT -o $lan -p udp --sport 67 --dport 68 -j ACCEPT
 | `ERROR: No interface configured -abort` | The server has no interface when it starts listening | El servidor no tiene interfaz al empezar a escuchar |
 | `ERROR: UDP port 67 occupied -abort` | Another DHCP server is using UDP 67 | Otro servidor DHCP está usando UDP 67 |
 | `ERROR: Cannot bind UDP port 67 -abort` | UDP 67 cannot be opened for another reason | UDP 67 no se puede abrir por otro motivo |
+| `ERROR: Interface <IFACE> lost -abort` | The LAN interface was removed while the daemon was running. systemd restarts the daemon | La interfaz LAN se eliminó con el demonio en marcha. systemd reinicia el demonio |
 | `ERROR: Raw socket failed on <IFACE> -abort` | The daemon cannot open the interface to read packets | El demonio no puede abrir la interfaz para leer paquetes |
 | `WARNING: [1/2] cannot open /var/log/pydhcp.log`<br>`WARNING: [2/2] logging to stdout only -alert` | The log file cannot be opened. Messages go only to the journal | No se puede abrir el log. Los mensajes van solo al journal |
 | `WARNING: pydhcp.env missing -fallback` | `pydhcp.env` does not exist. Default values are used | `pydhcp.env` no existe. Se usan los valores por defecto |
 | `WARNING: <KEY> invalid -fallback`<br>`WARNING: <KEY> low -fallback` | A numeric key in `pydhcp.env` is not a number, or is below 1. Its default is used | Una clave numérica de `pydhcp.env` no es un número, o es menor que 1. Se usa su valor por defecto |
 | `WARNING: cleanup-interval <N> < 5 -fallback` | `cleanup-interval` is below 5. It is raised to 5 | `cleanup-interval` es menor que 5. Se sube a 5 |
 | `WARNING: cleanup-interval <N> > pool min <M> -alert` | Expired leases are swept less often than the shortest pool lease lasts | Las concesiones expiradas se barren con menos frecuencia de lo que dura la concesión más corta |
+| `WARNING: range outside pool ignored -alert` | `pydhcpd.conf` has a `range` outside `pool { }`. That range is not used | `pydhcpd.conf` tiene un `range` fuera de `pool { }`. Ese rango no se usa |
+| `WARNING: Interface <IFACE> not UP -alert` | The LAN interface has no link when the daemon starts. The daemon keeps waiting for clients | La interfaz LAN no tiene enlace al arrancar el demonio. El demonio sigue a la espera de clientes |
+| `WARNING: Interface <IFACE> has no IPv4 -alert` | The LAN interface has no IPv4 address when the daemon starts | La interfaz LAN no tiene dirección IPv4 al arrancar el demonio |
+| `WARNING: Interface <IFACE> down -alert` | The LAN interface was disabled. The daemon keeps running and serves again when it returns | La interfaz LAN se desactivó. El demonio sigue activo y vuelve a atender cuando la interfaz regresa |
 | `WARNING: netmask not configured -alert` | `pydhcpd.conf` has no netmask. No reply can be built | `pydhcpd.conf` no tiene máscara. No se puede construir ninguna respuesta |
 | `WARNING: Rate-limit hit: <MAC> -alert` | A client asked for new IPs too often | Un cliente pidió IP nuevas con demasiada frecuencia |
 | `WARNING: Worker backlog full, <N> dropped -alert` | Too many requests at once. Logged once every 100 dropped packets | Demasiadas peticiones a la vez. Se registra una vez cada 100 paquetes descartados |

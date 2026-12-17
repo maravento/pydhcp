@@ -62,7 +62,7 @@ def configure_dns(values, config_path=FORWARD_CONF, run=subprocess.run):
     if config_path.is_symlink():
         raise ValueError(f'{config_path.name} is a symbolic link')
     original = config_path.read_text()
-    section = re.search(r'(?ms)^server:[ \t]*\n(.*?)(?=^\S|\Z)', original)
+    section = re.search(r'(?ms)^server:[ \t]*\n(.*?)(?=^[^\s#]|\Z)', original)
     if not section:
         raise ValueError('Unbound server section missing')
     body = section[1]

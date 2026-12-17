@@ -46,6 +46,7 @@ log() {
 }
 
 # log file perms (as installed by pysetup.sh)
+[ -e "$log_file" ] || touch "$log_file" 2>/dev/null || true
 log_stat=$(stat -c '%U %G %a' "$log_file" 2>/dev/null || true)
 case "$log_stat" in
     ""|"pydhcpd pydhcpd 640") ;;
@@ -289,7 +290,7 @@ initialize_empty_files() {
 
 # Silent self-defense: removes any active line from $1 whose MAC (field 2)
 # either repeats within $1 itself or is already claimed by a higher-priority
-# source among $2.. -- one pass, both checks share the same "seen" set.
+# source among $3.. -- one pass, both checks share the same "seen" set.
 dedup_mac_vs() {
     local acl_file="$1" acl_label="$2"; shift 2
     [ -f "$acl_file" ] || return 0

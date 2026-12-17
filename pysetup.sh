@@ -76,6 +76,7 @@ check_requirements() {
 
             check_conflicts "DHCP server" isc-dhcp-server kea-dhcp4-server udhcpd
             check_port udp 67 "DHCP server"
+            check_dns_port
             warn_overlap "dhcp" dnsmasq
             warn_wpad_port
 
@@ -156,7 +157,7 @@ log() {
 # not just the ones this installer invokes -- e.g. iputils-ping is used by
 # pydhcpd.py when it cannot open a raw ICMP socket. Installed by
 # install_deps in --install and --update.
-apt_deps=(python3-yaml python3 iproute2 passwd util-linux coreutils grep sed iputils-ping systemd findutils libc-bin zip cron curl logrotate perl ncurses-bin unbound openssl diffutils)
+apt_deps=(python3-yaml python3 iproute2 passwd util-linux coreutils grep sed iputils-ping systemd findutils libc-bin zip unzip cron curl logrotate perl ncurses-bin unbound openssl diffutils)
 
 # check ipv4 interfaces
 list_ifaces() {
@@ -569,7 +570,7 @@ update_stop_service() {
     update_stopped_services+=("$unit")
     systemctl stop "$unit" || update_error "cannot stop service: $unit"
     state=$(systemctl show -p ActiveState --value "$unit") || update_error "cannot inspect stopped: $unit"
-    [ "$state" = inactive ] || {
+    [[ "$state" = inactive || "$state" = failed ]] || {
         err "[1/2] $unit state: $state"
         update_error "[2/2] $unit did not stop"
     }
@@ -582,7 +583,7 @@ update_wait_jobs() {
     done
     for unit in "${update_stopped_services[@]}"; do
         state=$(systemctl show -p ActiveState --value "$unit") || update_error "cannot inspect stopped: $unit"
-        [ "$state" = inactive ] || update_error "service restarted in update: $unit"
+        [[ "$state" = inactive || "$state" = failed ]] || update_error "service restarted in update: $unit"
     done
 }
 
@@ -603,7 +604,7 @@ update_apply() {
         if [ -z "$source" ]; then
             if [ ! -d "$(dirname "$target")" ]; then
                 install -d -m 755 -o root -g root -- "$(dirname "$target")" \
-                    || update_error "cannot prepare destination parent: $(basename "$target")"
+                    || update_error "cannot create dir for $(basename "$target")"
             fi
             continue
         fi
@@ -702,6 +703,48 @@ cron_d_write() (
 # Publish all tasks defined by this project
 register_project_cron() {
     cron_d_write "@monthly root $install_dir/tools/pybk.sh"
+}
+
+# SERVICES WATCHDOG
+# Shared by PyDHCP, Proxymon, SMBStack and UHM, and downloaded from vault.
+# --install keeps the one already present; --update replaces it. A failure
+# never aborts the installer: the project works without the watchdog.
+install_serviceswatch() {
+    local watch_url="https://raw.githubusercontent.com/maravento/vault/refs/heads/master/scripts/bash/serviceswatch.sh"
+    local watch_tmp watch_code watch_rc=0 watch_ok=0
+    if [ "$1" = install ] && [ -f /etc/scr/serviceswatch.sh ] && [ -f /etc/cron.d/serviceswatch ]; then
+        info "serviceswatch already installed"
+        return 0
+    fi
+    if watch_tmp=$(mktemp); then
+        watch_code=$(retry_cmd "download serviceswatch" curl -fsL --connect-timeout 15 --max-time 60 \
+            -w '%{http_code}' -o "$watch_tmp" "$watch_url") || watch_rc=$?
+        # Every attempt prints its code: keep the last one
+        watch_code="${watch_code: -3}"
+        case "${watch_code:-000}" in
+            2*) if (( watch_rc == 0 )); then
+                    log "SAVED: serviceswatch.sh"
+                    if [ "$(head -n 1 "$watch_tmp")" = '#!/bin/bash' ] && bash -n "$watch_tmp" 2>/dev/null \
+                        && bash "$watch_tmp" --install; then
+                        watch_ok=1
+                    fi
+                else
+                    log "PARTIAL: $watch_url"
+                fi ;;
+            000) log "TIMEOUT: $watch_url" ;;
+            5*) log "BUSY: $watch_code $watch_url" ;;
+            404|410) log "BROKEN: $watch_code $watch_url" ;;
+            *) log "HTTP_ERROR: $watch_code $watch_url" ;;
+        esac
+        rm -f -- "$watch_tmp"
+    fi
+    (( watch_ok )) && return 0
+    if [ -f /etc/scr/serviceswatch.sh ]; then
+        warn "serviceswatch not updated, old one kept -alert"
+    else
+        warn "serviceswatch missing; run --update later -alert"
+    fi
+    return 0
 }
 
 # ACL PREPARATION
@@ -808,7 +851,8 @@ uh_fits() {
 ask_number() {
     local prompt_text="$1" default_value="$2" target_var="$3" user_answer
     while true; do
-        read -rp "${prompt_text} [Default: ${default_value}]: " user_answer
+        read -rp "${prompt_text} [Default: ${default_value}]: " user_answer \
+            || abort "cannot read the answer -abort"
         user_answer="${user_answer:-$default_value}"
         if [[ "$user_answer" =~ $UH_UINT ]] && uh_fits "$user_answer" && (( user_answer >= 1 && user_answer < 4294967296 )); then
             printf -v "$target_var" '%s' "$user_answer"
@@ -819,10 +863,14 @@ ask_number() {
 }
 
 confirm() {
-    # confirm "prompt" [default y|n] -- returns 0 on yes, 1 on no
+    # confirm "prompt" [default y|n] [required] -- returns 0 on yes, 1 on no
+    # With required, a read failure aborts instead of returning 1.
     local prompt_text="$1" default_value="${2:-n}" user_answer hint_text
     [[ "$default_value" == "y" ]] && hint_text="[Y/n]" || hint_text="[y/N]"
-    read -rp "${prompt_text} ${hint_text}: " user_answer || return 1
+    read -rp "${prompt_text} ${hint_text}: " user_answer || {
+        [[ ${3:-} != required ]] || abort "cannot read confirmation -abort"
+        return 1
+    }
     user_answer="${user_answer:-$default_value}"
     [[ "${user_answer,,}" =~ ^y(es)?$ ]]
 }
@@ -861,6 +909,17 @@ check_conflicts() {
             warn "conflicting $role: $dep_pkg -alert"
         done
         abort "remove them with apt purge -abort"
+    fi
+}
+
+# Unbound needs port 53 on 127.0.0.1 and the LAN address. A DNS server bound
+# to other addresses only, such as systemd-resolved, does not conflict.
+check_dns_port() {
+    local dns_listeners
+    dns_listeners=$(ss -H -tulnp 'sport = :53') || abort "cannot check port 53 -abort"
+    if awk '$5 ~ /^(0\.0\.0\.0|\*|127\.0\.0\.1):53$/ && !/"unbound"/ {found=1} END {exit !found}' <<< "$dns_listeners"; then
+        err "[1/2] port 53 in use by another DNS server"
+        abort "[2/2] stop that service before installing -abort"
     fi
 }
 
@@ -1878,21 +1937,23 @@ do_uninstall() {
         }
 
     echo "Final confirmation required"
-    read -rp "Type word YES (uppercase) to remove pydhcp: " confirm_answer
+    read -rp "Type word YES (uppercase) to remove pydhcp: " confirm_answer \
+        || abort "cannot read confirmation -abort"
     if [[ "$confirm_answer" != "YES" ]]; then
         info "Aborted by user"
         log "INFO: pysetup done"
         exit 0
     fi
 
-    if [ -x "$install_dir/tools/pybk.sh" ]; then
-        if "$install_dir/tools/pybk.sh"; then
-            info "backup taken with pybk.sh"
-        else
-            abort "pybk.sh: backup failed -abort"
-        fi
+    local backup_script="$install_dir/tools/pybk.sh"
+    if [ ! -f "$backup_script" ]; then
+        verify_source "$script_dir/tools/pybk.sh"
+        backup_script="$script_dir/tools/pybk.sh"
+    fi
+    if bash "$backup_script"; then
+        info "backup taken with pybk.sh"
     else
-        abort "pybk.sh: missing or not executable -abort"
+        abort "pybk.sh: backup failed -abort"
     fi
 
     systemctl stop pydhcp-dns.path pydhcp-dns.timer pydhcp-dns.service 2>/dev/null || true
@@ -1961,6 +2022,10 @@ do_uninstall() {
 
     systemctl daemon-reload
 
+    if [ -f /etc/scr/serviceswatch.sh ]; then
+        bash /etc/scr/serviceswatch.sh --uninstall || warn "cannot remove serviceswatch -alert"
+    fi
+
     info "pydhcpd has been removed from system"
     rm -f "$pydhcp_log_file"
 }
@@ -1980,6 +2045,8 @@ do_update() {
     for file in core/pydhcpd.py service/pydhcpd.service init.d/pydhcpd tools/pydhcpenv.sh tools/pyleases.sh tools/pybk.sh tools/pywebmin.sh core/pydns.py service/pydhcp-dns.service service/pydhcp-dns.path service/pydhcp-dns.timer; do
         verify_source "$script_dir/$file"
     done
+    # Wait for a running watchdog before copying files
+    update_jobs+=(/etc/scr/serviceswatch.sh)
     update_file "$script_dir/core/pydhcpd.py" "$core_dir/pydhcpd.py" 755 root:root
     update_file "$script_dir/core/pydns.py" "$core_dir/pydns.py" 750 root:root
     update_file "$script_dir/service/pydhcpd.service" "$service_file" 644 root:root
@@ -2056,8 +2123,20 @@ PY_ROTATE
     touch "$pydhcp_log_file" && chown "$daemon_owner:$daemon_owner" "$pydhcp_log_file" && chmod 640 "$pydhcp_log_file" \
         || update_error "cannot set pydhcp log permissions"
     systemctl daemon-reload || update_error "cannot reload systemd configuration"
+    # Name publication is required: enable and start it even if it was off
+    local dns_unit
+    for dns_unit in pydhcp-dns.path pydhcp-dns.timer; do
+        if systemctl is-enabled --quiet "$dns_unit" 2>/dev/null \
+            && [[ " ${update_services[*]} " == *" $dns_unit "* ]]; then
+            continue
+        fi
+        systemctl enable "$dns_unit" || update_error "cannot enable $dns_unit"
+        [[ " ${update_services[*]} " == *" $dns_unit "* ]] || update_services+=("$dns_unit")
+        info "$dns_unit enabled -fixed"
+    done
     register_project_cron || update_error "cannot regenerate pydhcp cron"
     update_finish
+    install_serviceswatch update
     info "pydhcpd updated"
 }
 
@@ -2070,6 +2149,9 @@ do_install() {
 
     local existing_config unbound_reused=false
     local -a existing_configs=() wpad_configs=() script_packages=()
+    local server_ip_answer netmask_answer local_subnet local_broadcast
+    local pool_start_answer pool_end_answer dns_answer domain_answer
+    local cleanup_answer ping_check_value conf_tmp
     if [ "$(dpkg-query -W -f='${db:Status-Status}' unbound 2>/dev/null)" = installed ]; then
         unbound_reused=true
     fi
@@ -2171,7 +2253,7 @@ do_install() {
     # Optional features
     wpad_enabled_value="false"
     local wpad_requested=false
-    if confirm "Deploy WPAD/PAC on port $wpad_port_value (DHCP option 252)?" "y"; then
+    if confirm "Deploy WPAD/PAC on port $wpad_port_value (DHCP option 252)?" "y" required; then
         check_wpad_requirements "$server_ip_answer"
         wpad_requested=true
         for existing_config in "$apache_ports" "$wpad_vhost_dest" "$wpad_root/wpad.pac"; do
@@ -2246,15 +2328,6 @@ do_install() {
         && chmod 1770 "$core_dir" \
         || abort "cannot prepare $core_dir -abort"
 
-    # Deploy daemon and config files
-    verify_source "$script_dir/core/pydhcpd.py"
-    cp "$script_dir/core/pydhcpd.py" "$core_dir/pydhcpd.py" \
-        || abort "cannot install pydhcpd.py -abort"
-    info "updated pydhcpd.py"
-    chown root:root "$core_dir/pydhcpd.py" \
-        && chmod 755 "$core_dir/pydhcpd.py" \
-        || abort "cannot install pydhcpd.py -abort"
-
     # Deploy pydhcpd.conf (preserved on update -- never overwritten)
     if [ -f "$core_dir/pydhcpd.conf" ]; then
         info "pydhcpd.conf kept -skip"
@@ -2277,8 +2350,7 @@ do_install() {
 
     # Create pydhcp.env (preserved on update -- never overwritten). Single source
     # of truth for network, ACL-path and daemon-defaults values: pyleases.sh and
-    # any other future script read these from here instead of asking again,
-    # adding only their own keys if missing.
+    # other scripts read these values without prompting again.
     if [ -f "$install_dir/pydhcp.env" ]; then
         info "pydhcp.env kept, interface unchanged -skip"
     else
@@ -2343,6 +2415,15 @@ ENVEOF
     fi
     chown root:"$daemon_owner" "$install_dir/pydhcp.env"
     chmod 640 "$install_dir/pydhcp.env"
+
+    # Deploy daemon once pydhcp.env exists: this file marks pydhcp as installed
+    verify_source "$script_dir/core/pydhcpd.py"
+    cp "$script_dir/core/pydhcpd.py" "$core_dir/pydhcpd.py" \
+        || abort "cannot install pydhcpd.py -abort"
+    info "updated pydhcpd.py"
+    chown root:root "$core_dir/pydhcpd.py" \
+        && chmod 755 "$core_dir/pydhcpd.py" \
+        || abort "cannot install pydhcpd.py -abort"
 
     # Apply network parameters to pydhcpd.conf
     conf_tmp=$(mktemp "$install_dir/.pydhcpd.conf.XXXXXX") || abort "cannot create temp file -abort"
@@ -2516,6 +2597,7 @@ EOF
     systemctl enable --now pydhcp-dns.path pydhcp-dns.timer \
         || abort "cannot enable pydhcp-dns timer -abort"
     systemctl start pydhcp-dns.service || abort "cannot publish DNS names -abort"
+    install_serviceswatch install
     info "pydhcpd installed and running"
     info "configuration in $core_dir/pydhcpd.conf"
     info "interface $(grep INTERFACESv4 "$install_dir/pydhcp.env" | cut -d= -f2 | tr -d '"')"
@@ -2582,7 +2664,8 @@ show_menu() {
         echo "3) Uninstall"
         echo "4) Status"
         echo "5) Exit"
-        read -p "Select option [5]: " menu_option
+        read -p "Select option [5]: " menu_option \
+            || abort "cannot read menu option -abort"
         echo ""
         menu_option="${menu_option:-5}"
         case "$menu_option" in
@@ -2615,6 +2698,10 @@ case "${1:-}" in
         exit 1
         ;;
 esac
+
+# ------------------------------------------------------------------------------
+# END
+# ------------------------------------------------------------------------------
 
 log "INFO: pysetup done"
 
