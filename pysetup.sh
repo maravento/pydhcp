@@ -598,7 +598,7 @@ update_apply() {
         owner="${update_files[i+3]}"
         if [[ "$mode" == d* ]]; then
             install -d -m "${mode#d}" -o "${owner%:*}" -g "${owner#*:}" -- "$target" \
-                || update_error "cannot prepare directory: $target"
+                || update_error "cannot prepare directory: $(basename "$target")"
             continue
         fi
         if [ -z "$source" ]; then
@@ -1995,7 +1995,8 @@ do_uninstall() {
 
     rm -f "$service_file"
     rm -f "$init_file"
-    rm -f /etc/logrotate.d/pydhcp && info "Removed /etc/logrotate.d/pydhcp"
+    rm -f /etc/logrotate.d/pydhcp
+    info "Removed /etc/logrotate.d/pydhcp"
     rm -f -- "$pydhcp_log_file" "$pydhcp_log_file".*
     info "removed system files"
 

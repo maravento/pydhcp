@@ -79,8 +79,6 @@ restore_tmp=""
 # FUNCTIONS
 # ------------------------------------------------------------------------------
 
-# Monthly is the floor, not a recommendation: it exists so an untouched
-# system still has a recent copy. Run it by hand before any change.
 # CRON_D
 # Replace one task; retain other project tasks and serialize writers.
 cron_d_set() (
@@ -118,6 +116,8 @@ cron_d_set() (
     fi
 )
 
+# Monthly is the floor, not a recommendation: it exists so an untouched
+# system still has a recent copy. Run it by hand before any change.
 register_cron() {
     # Deploy self first: the cron entry must point at a path that exists,
     # whether this ran from the repo or from its final location.
@@ -230,9 +230,9 @@ do_backup() {
                 cat -- "$zip_output" >&2
                 rm -f -- "$zip_output"
             ' EXIT
-            zip -r -q -y "$backup_part" "${backup_list[@]}" >"$zip_output" 2>&1
+            zip -MM -r -q -y "$backup_part" "${backup_list[@]}" >"$zip_output" 2>&1
         else
-            zip -r -q -y "$backup_part" "${backup_list[@]}"
+            zip -MM -r -q -y "$backup_part" "${backup_list[@]}"
         fi
     ); then
         trap - INT
@@ -336,16 +336,19 @@ do_restore() {
             exit 1
         fi
     done
-    if ! (umask 022; unzip -X -K -q "${restore_tmp}/copy.zip" -d "$stage") \
-       || [ ! -f "${stage}${pydhcp_env}" ]; then
+    if ! (umask 022; unzip -X -K -q "${restore_tmp}/copy.zip" -d "$stage"); then
         log "ERROR: cannot extract $copy_name -abort"
+        exit 1
+    fi
+    if [ ! -f "${stage}${pydhcp_env}" ]; then
+        log "ERROR: pydhcp.env missing from backup -abort"
         exit 1
     fi
     # With another BACKUP_DIR the next backups and updates would abort
     if ! (
-        unset BACKUP_DIR
-        load_pydhcp_env "${stage}${pydhcp_env}" 'BACKUP_DIR'
-        [ "${BACKUP_DIR:-}" = "$backup_dir" ]
+        unset BACKUP_DIR ACL_PATH
+        load_pydhcp_env "${stage}${pydhcp_env}" 'BACKUP_DIR ACL_PATH'
+        [[ "${BACKUP_DIR:-}" == "$backup_dir" && -n "${ACL_PATH:-}" ]]
     ) >/dev/null 2>&1; then
         log "ERROR: [1/2] invalid pydhcp.env in the backup"
         log "ERROR: [2/2] the restore was not started -abort"
@@ -377,7 +380,7 @@ do_restore() {
     echo "This replaces the PyDHCP configuration and code, its DNS settings and"
     echo "the mac-*.txt lists in $ACL_PATH with the backup of $stamp."
     echo "Other projects that read those lists also see the change."
-    echo "Current leases are kept. DHCP stops for a few seconds."
+    echo "DHCP stops briefly. An empty or missing lease file is restored from backup."
     echo "A new backup is made first."
     read -r -p "Type RESTORE to continue: " confirm || {
         log "ERROR: cannot read confirmation -abort"
@@ -457,8 +460,8 @@ do_restore() {
         systemctl restart "$unit" || true
         sleep 1
         if ! systemctl is-active --quiet "$unit"; then
-            log "ERROR: [1/2] $unit does not start with this backup"
-            log "ERROR: [2/2] run --restore and pick the newest one -abort"
+            log "ERROR: [1/2] $unit is not active after restore"
+            log "ERROR: [2/2] run --restore with a known good backup -abort"
             exit 1
         fi
     done
@@ -507,6 +510,7 @@ if ! source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/pydhcpenv.sh" 2>/de
     exit 1
 fi
 env_keys='BACKUP_DIR ACL_PATH'
+unset BACKUP_DIR
 # LOAD
 if [ "${1:-}" = "--restore" ]; then
     BACKUP_DIR="/etc/bak/pydhcp"
@@ -544,7 +548,10 @@ if [[ "${BACKUP_DIR:-}" != "$backup_dir" ]] \
 fi
 backup_zip="${backup_dir}/pybk_$(date +%Y%m%d_%H%M%S).zip"
 
-# Start
+# ------------------------------------------------------------------------------
+# ACTIONS
+# ------------------------------------------------------------------------------
+
 case "${1:-}" in
     --install)
         log "INFO: pybk start..."
