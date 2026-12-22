@@ -1553,7 +1553,7 @@ class DHCPServer:
             raise ValueError("DHCPServer: neither server-identifier "
                              "nor routers configured")
         self.broadcast_ip = config.broadcast or BROADCAST_ADDR
-        self.running = False
+        self.running = True
         self.sock = None
         self._pending = collections.OrderedDict()
         self._pending_lock = threading.Lock()
@@ -1643,7 +1643,6 @@ class DHCPServer:
             sys.exit(1)
 
         self._check_interface()
-        self.running = True
         log.info("Listening on %s (DHCP port %d)",
                  self.interface, DHCP_SERVER_PORT)
 

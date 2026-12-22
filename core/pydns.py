@@ -188,6 +188,9 @@ def read_records(values, now):
         except ValueError:
             continue
         name = local_name(host[1], domain)
+        # Clients look these names up on their own to find a proxy or a tunnel
+        if name and name.split('.')[0] in ('wpad', 'isatap'):
+            continue
         if (name and expiry > now and ip in network
                 and ip not in (network.network_address,
                                network.broadcast_address)

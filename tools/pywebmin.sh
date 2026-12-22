@@ -142,6 +142,9 @@ info "using local user $local_user"
 # VARIABLES
 # ------------------------------------------------------------------------------
 
+# validation - integer only; use directly with =~
+UH_UINT='^(0|[1-9][0-9]*)$'
+
 module_name="pydhcp"
 module_dir="/usr/share/webmin/$module_name"
 module_conf_dir="/etc/webmin/$module_name"
@@ -643,8 +646,8 @@ if (($in{'action'} || '') eq 'save' && defined $in{'conf_content'}) {
         my $tmpfile = $CONF_FILE . ".tmp";
         unlink($tmpfile) if -e $tmpfile && !-l $tmpfile;
         if (!-l $tmpfile && sysopen(my $fh, $tmpfile, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600)) {
-            print $fh $content;
-            close($fh);
+            my $written = print $fh $content;
+            $written = close($fh) && $written;
 
             # List-form system avoids any shell interpretation of the path.
             my $rc;
@@ -655,22 +658,29 @@ if (($in{'action'} || '') eq 'save' && defined $in{'conf_content'}) {
             $rc = system("/usr/bin/python3", "-I", $DAEMON_BIN, "-t", "-cf", $tmpfile);
             open(STDOUT, '>&', $saved_out);
             open(STDERR, '>&', $saved_err);
-            if ($rc != 0) {
+            if (!$written) {
+                unlink($tmpfile);
+                $message = "<div style='margin:10px 0;padding:10px 14px;background:#f8d7da;color:#721c24;border-radius:4px;border:1px solid #f5c6cb;font-size:13px;'>$text{'config_error'}: cannot write config</div>\n";
+            } elsif ($rc != 0) {
                 unlink($tmpfile);
                 $message = "<div style='margin:10px 0;padding:10px 14px;background:#f8d7da;color:#721c24;border-radius:4px;border:1px solid #f5c6cb;font-size:13px;'>$text{'config_syntax_error'}</div>\n";
             } elsif (-l $CONF_FILE) {
                 unlink($tmpfile);
                 $message = "<div style='margin:10px 0;padding:10px 14px;background:#f8d7da;color:#721c24;border-radius:4px;border:1px solid #f5c6cb;font-size:13px;'>$text{'config_error'}: refusing to write through symlink</div>\n";
             } else {
+                my $backed_up = 1;
                 if (-f $CONF_FILE) {
                     my $dest = "$CONF_FILE.webmin.bak";
                     unless (-l $dest) {
-                        copy($CONF_FILE, $dest);
+                        $backed_up = copy($CONF_FILE, $dest);
                         chmod(0640, $dest);
                     }
                 }
                 my $gid = getgrnam('pydhcpd');
-                if (!chown(0, defined $gid ? $gid : -1, $tmpfile)
+                if (!$backed_up) {
+                    unlink($tmpfile);
+                    $message = "<div style='margin:10px 0;padding:10px 14px;background:#f8d7da;color:#721c24;border-radius:4px;border:1px solid #f5c6cb;font-size:13px;'>$text{'config_error'}: cannot back up config</div>\n";
+                } elsif (!chown(0, defined $gid ? $gid : -1, $tmpfile)
                     || !chmod(0640, $tmpfile)) {
                     unlink($tmpfile);
                     $message = "<div style='margin:10px 0;padding:10px 14px;background:#f8d7da;color:#721c24;border-radius:4px;border:1px solid #f5c6cb;font-size:13px;'>$text{'config_error'}: cannot set config permissions</div>\n";
@@ -809,7 +819,13 @@ ICONEOF
 
     info "module installed in $module_dir"
     info "module config in $module_conf_dir"
-    info "module URL https://localhost:10000/pydhcp/"
+    webmin_port=$(awk -F= '$1 == "port" {print $2; exit}' /etc/webmin/miniserv.conf 2>/dev/null) || webmin_port=""
+    if [[ "$webmin_port" =~ $UH_UINT ]] && (( ${#webmin_port} <= 5 && webmin_port >= 1 && webmin_port <= 65535 )); then
+        info "module URL https://localhost:${webmin_port}/pydhcp/"
+    else
+        info "module path /pydhcp/"
+    fi
+    unset webmin_port
 }
 
 uninstall_module() {

@@ -253,7 +253,7 @@ acl_prepare() {
     done
 }
 
-# Repairs mode and owner of an existing ACL object, per Autorreparación
+# Repairs mode and owner of an existing ACL object
 acl_fix_perms() {
     local acl_path="$1" want_mode="$2" cur_mode cur_owner
     cur_mode=$(stat -c '%a' -- "$acl_path" 2>/dev/null) || {
@@ -299,7 +299,7 @@ dedup_mac_vs() {
         other_macs=$( { grep -hE '^#?a;' "$@" 2>/dev/null || true; } | awk -F';' '{print tolower($2)}' | sort -u )
     fi
     local tmp_file dropped_count mac_addr
-    tmp_file=$(mktemp) || { log "ERROR: cannot create temp file; check /tmp -abort"; exit 1; }
+    tmp_file=$(mktemp "${acl_file}.XXXXXX") || { log "ERROR: cannot create temp file; check space -abort"; exit 1; }
     temp_files+=("${tmp_file}")
     dropped_count=$(mktemp) || { log "ERROR: cannot create temp file; check /tmp -abort"; exit 1; }
     temp_files+=("${dropped_count}")
@@ -325,7 +325,7 @@ dedup_mac_vs() {
             done < "$dropped_count"
         else
             while IFS= read -r mac_addr; do
-                log "WARNING: dup MAC '$mac_addr' write failed -alert"
+                log "WARNING: duplicate MAC $mac_addr not removed -alert"
             done < "$dropped_count"
         fi
     fi
@@ -433,7 +433,7 @@ normalize_acl_file() {
     fi
 
     if [[ -n "$line_pattern" ]]; then
-        tmp_file=$(mktemp) || { log "ERROR: cannot create temp file; check /tmp -abort"; exit 1; }
+        tmp_file=$(mktemp "${acl_file}.XXXXXX") || { log "ERROR: cannot create temp file; check space -abort"; exit 1; }
         temp_files+=("$tmp_file")
         while IFS= read -r acl_line || [ -n "$acl_line" ]; do
             line_number=$((line_number + 1))
@@ -485,7 +485,7 @@ order_acl_list() {
     local acl_file="$1" tmp_file before_count after_count
     shift
     [ -s "$acl_file" ] || return 0
-    tmp_file=$(mktemp) || { log "ERROR: cannot create temp file; check /tmp -abort"; exit 1; }
+    tmp_file=$(mktemp "${acl_file}.XXXXXX") || { log "ERROR: cannot create temp file; check space -abort"; exit 1; }
     temp_files+=("$tmp_file")
     if ! sort "$@" -- "$acl_file" | uniq > "$tmp_file"; then
         log "ERROR: cannot sort $(basename "$acl_file") -abort"
@@ -752,7 +752,7 @@ is_pydhcp() {
         set +o pipefail
 
         local temp_leases parsed_line=0
-        temp_leases=$(mktemp) || { log "ERROR: cannot create temp file; check /tmp -abort"; exit 1; }
+        temp_leases=$(mktemp "${leases_file}.XXXXXX") || { log "ERROR: cannot create temp file; check space -abort"; exit 1; }
         temp_files+=("$temp_leases")
         local current_lease="" lease_content=""
 
@@ -986,7 +986,7 @@ class "blockdhcp" {
 
         if (( removed_count > 0 )); then
             local grep_rc=0 block_tmp
-            block_tmp=$(mktemp) || { log "ERROR: cannot create temp file; check /tmp -abort"; exit 1; }
+            block_tmp=$(mktemp "${ACL_BLOCK_FILE}.XXXXXX") || { log "ERROR: cannot create temp file; check space -abort"; exit 1; }
             temp_files+=("${block_tmp}")
             grep -viFf "$line_patterns" "$ACL_BLOCK_FILE" > "$block_tmp" || grep_rc=$?
             if (( grep_rc > 1 )); then
