@@ -239,7 +239,7 @@ EOF
 # FILE: pydhcp/index.cgi
 use strict;
 use warnings;
-use POSIX qw(setsid);
+use POSIX qw(setsid strftime);
 use Time::Local 'timegm';
 
 do '../web-lib.pl';
@@ -329,7 +329,7 @@ print "Cache-Control: no-cache, no-store, must-revalidate\r\n";
 print "Pragma: no-cache\r\n";
 print "Expires: Thu, 01 Jan 1970 00:00:00 GMT\r\n";
 
-&ui_print_header(undef, $text{'index_title'}, "", undef, 1, 1);
+&ui_print_header(undef, $text{'index_title'}, "", undef, 0, 1);
 
 print <<'EOCSS';
 <style>
@@ -549,7 +549,7 @@ sub parse_active_leases {
             ip => $ip,
             mac => lc($mac),
             hostname => $hostname || '',
-            ends => $ends_str,
+            ends => strftime('%Y/%m/%d %H:%M:%S', localtime($ends_epoch)),
             binding => $binding || 'active',
         };
     }
@@ -622,7 +622,7 @@ sub csrf_token {
 my $CSRF = &csrf_token();
 
 print "Cache-Control: no-cache, no-store, must-revalidate\r\n";
-&ui_print_header(undef, $text{'config_title'}, "", undef, 1, 1);
+&ui_print_header(undef, $text{'config_title'}, "", undef, 0, 1);
 
 my $message = "";
 

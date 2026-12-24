@@ -252,6 +252,28 @@ do_backup() {
     fi
 }
 
+# keep_port <apache site> <env file> <env key>
+# ports.conf is not restored: use the current port that Apache listens on
+keep_port() {
+    local site="$1" env_file="$2" env_key="$3" port
+    for port in \
+        "$(sed -nE 's/^[[:space:]]*<VirtualHost[[:space:]]+[^>]*:([0-9]+)>.*/\1/p' "$site" 2>/dev/null | head -n 1)" \
+        "$(sed -n "s/^${env_key}=//p" "$env_file" 2>/dev/null | head -n 1)"; do
+        [[ "$port" =~ $UH_UINT ]] || continue
+        grep -qE "^[[:space:]]*Listen[[:space:]]+([^[:space:]]+:)?${port}([[:space:]]|$)" \
+            /etc/apache2/ports.conf 2>/dev/null || continue
+        if [ -f "${stage}${site}" ]; then
+            sed -i -E "0,/^[[:space:]]*<VirtualHost/s/^([[:space:]]*<VirtualHost[[:space:]]+[^>]*:)[0-9]+>/\1${port}>/" \
+                "${stage}${site}" || return 1
+        fi
+        sed -i "s/^${env_key}=.*/${env_key}=${port}/" "${stage}${env_file}" || return 1
+        printf -v "$env_key" '%s' "$port"
+        return 0
+    done
+    return 0
+}
+
+
 # Restore one backup chosen from the list. A new backup is made first.
 do_restore() {
     local copies=() entries=() copy_name stamp choice confirm entry copy_index stage
@@ -375,6 +397,21 @@ do_restore() {
     fi
     # find does not follow links: a linked folder in the backup is never emptied
     find "$stage" -path "${stage}${installed_path}" -delete
+    unset SERVER_IP WPAD_PORT
+    if ! keep_port /etc/apache2/sites-available/wpad.conf "$pydhcp_env" WPAD_PORT; then
+        log "ERROR: [1/2] cannot keep the current port"
+        log "ERROR: [2/2] the restore was not started -abort"
+        exit 1
+    fi
+    if [ -n "${WPAD_PORT:-}" ] && [ -f "${stage}/etc/pydhcp/core/pydhcpd.conf" ]; then
+        load_pydhcp_env "${stage}${pydhcp_env}" 'SERVER_IP'
+        if ! sed -i -E "s#(http://${SERVER_IP//./\\.}:)[0-9]+(/wpad\.pac)#\1${WPAD_PORT}\2#" \
+            "${stage}/etc/pydhcp/core/pydhcpd.conf"; then
+            log "ERROR: [1/2] cannot keep the current port"
+            log "ERROR: [2/2] the restore was not started -abort"
+            exit 1
+        fi
+    fi
 
     echo ""
     echo "This replaces the PyDHCP configuration and code, its DNS settings and"

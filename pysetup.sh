@@ -300,6 +300,13 @@ retry_cmd() {
     done
 }
 
+# Refresh the package lists once per run, before the first installation
+refresh_packages() {
+    [ -z "${lists_refreshed:-}" ] || return 0
+    lists_refreshed=1
+    retry_cmd "update package lists" apt-get -qq update || log "WARNING: cannot update package lists -alert"
+}
+
 # OWNER AND MODE
 # Sets owner and mode on the opened file, never through a symlink: the
 # pydhcpd group can write /etc/pydhcp, so a path can be swapped for a link.
@@ -366,6 +373,7 @@ repair_install_permissions() {
 }
 
 # UPDATE CHECKS
+# Check the files before an update, pause cron and services, and resume them
 update_error() {
     if declare -F err >/dev/null; then
         err "$* -abort"
@@ -1093,6 +1101,7 @@ deploy_wpad() {
         command -v apt-get >/dev/null 2>&1 || abort "apt-get is required to install Apache -abort"
         check_ipv4_interfaces
         check_internet
+        refresh_packages
         retry_cmd "install packages" env DEBIAN_FRONTEND=noninteractive apt-get install -y "${missing_apache_packages[@]}" \
             || abort "cannot install Apache packages -abort"
     fi
@@ -1104,6 +1113,7 @@ deploy_wpad() {
     command -v apt >/dev/null 2>&1 || abort "apt is required to reinstall apache2-doc -abort"
     check_ipv4_interfaces
     check_internet
+    refresh_packages
     retry_cmd "install packages" env DEBIAN_FRONTEND=noninteractive apt -qq install -y --reinstall apache2-doc \
         || abort "cannot reinstall apache2-doc -abort"
 
@@ -1183,6 +1193,7 @@ install_deps() {
     (( ${#missing_pkgs[@]} == 0 )) && return 0
     check_ipv4_interfaces
     check_internet
+    refresh_packages
     retry_cmd "install packages" env DEBIAN_FRONTEND=noninteractive apt-get -qq install -y "${missing_pkgs[@]}" \
         || abort_failed_packages "${missing_pkgs[@]}"
     for dep_pkg in "${missing_pkgs[@]}"; do info "installed $dep_pkg"; done
