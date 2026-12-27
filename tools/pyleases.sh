@@ -1049,7 +1049,7 @@ class "blockdhcp" {
                 log "ERROR: pydhcpd failed to start with backup config -abort"
                 exit 1
             else
-                log "INFO: pydhcpd recovered with backup config"
+                log "INFO: pydhcpd recovered with backup config -up"
             fi
         else
             log "ERROR: no backup config found -abort"

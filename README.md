@@ -89,6 +89,8 @@ pydhcp/                           # deployed to: /etc/pydhcp [1770 root:pydhcpd]
 │   └── blockdhcp.txt             # blocked MAC addresses [0600 root:root]
 ├── conf/
 │   ├── forward.conf              # deployed to: /etc/unbound/unbound.conf.d/forward.conf [0644 root:root]
+│   ├── blockdns.conf             # DNS blocklist, deployed to: /etc/unbound/unbound.conf.d/blockdns.conf [0644 root:root]
+│   ├── allowdns.conf             # DNS allowlist, deployed to: /etc/unbound/unbound.conf.d/allowdns.conf [0644 root:root]
 │   └── wpad.conf                 # deployed to: /etc/apache2/sites-available/wpad.conf [0644 root:root]
 ├── core/                         # DHCP daemon and state [1770 root:pydhcpd]
 │   ├── pydhcpd.py                # IPv4 DHCP daemon [0755 root:root]
@@ -106,6 +108,7 @@ pydhcp/                           # deployed to: /etc/pydhcp [1770 root:pydhcpd]
 │   ├── pydhcpenv.sh              # shared Bash configuration reader [0644 root:root]
 │   ├── pybk.sh                   # configuration backup and restore [0750 root:root]
 │   ├── pyleases.sh               # reconciles DHCP leases and ACLs [0750 root:root]
+│   ├── pydnswebmin.sh            # optional Webmin installer for the DNS lists [0750 root:root]
 │   └── pywebmin.sh               # optional Webmin installer [0750 root:root]
 └── pysetup.sh                    # installer, updater and uninstaller
 ```
@@ -140,6 +143,8 @@ etc/
 │   └── pydhcp-dns.timer          # reconciliation after five seconds of inactivity [0644 root:root]
 └── unbound/
     └── unbound.conf.d/
+        ├── allowdns.conf        # DNS allowlist [0644 root:root]
+        ├── blockdns.conf        # DNS blocklist [0644 root:root]
         └── forward.conf         # active DNS configuration [0644 root:root]
 
 var/
@@ -187,7 +192,7 @@ sudo bash pysetup.sh --help   # or -h
 | `sudo bash pysetup.sh` | Opens the interactive menu | Abre el menú interactivo |
 | `sudo bash pysetup.sh --install` | Installs pydhcp. Aborts if already installed | Instala pydhcp. Aborta si ya está instalado |
 | `sudo bash pysetup.sh --update` | Updates the code and preserves the user configuration | Actualiza el código y conserva la configuración del usuario |
-| `sudo bash pysetup.sh --uninstall` | Removes pydhcp, with two confirmations up front | Elimina pydhcp, con dos confirmaciones al inicio |
+| `sudo bash pysetup.sh --uninstall` | Removes pydhcp, with two confirmations up front. Asks separately whether to remove Unbound | Elimina pydhcp, con dos confirmaciones al inicio. Pregunta aparte si también elimina Unbound |
 | `sudo bash pysetup.sh --status` | Shows service state, UDP 67 listeners, the configured interface and recent log lines. Resets the installer log at startup | Muestra el estado del servicio, las escuchas UDP 67, la interfaz configurada y las últimas líneas del log. Vacía el log del instalador al comenzar |
 | `sudo bash pysetup.sh -h` | Shows the usage | Muestra el uso |
 
@@ -201,7 +206,7 @@ sudo bash pysetup.sh --help   # or -h
 
 | SCOPE | ALCANCE |
 |---|---|
-| <ul><li>DHCPv4 address assignment on one LAN interface and one configured IPv4 subnet, with dynamic pools and static MAC/IP reservations.</li><li>Lease storage, renewal, release and expiration, with optional ICMP address-conflict checks and a limit on new allocations per MAC.</li><li>Generation of DHCP configuration from ACL lists: static reservations for authorized entries, a dynamic pool for unknown clients and denial of DHCP assignments to blocked MACs.</li><li>Advertisement of the local domain through DHCP option 15 and of DNS server addresses through option 6.</li><li>DNS forwarding through Unbound and automatic publication of local A/PTR records from valid static reservation names and active, unexpired DHCP client names. DHCP and DNS run as separate services.</li><li>On configuration regeneration, synchronization of Unbound listening addresses, permitted LAN subnet and local domain with pydhcp.env.</li><li>Optional PAC generation and HTTP hosting through Apache during installation, with URL advertisement through DHCP option 252. The installer checks Apache configuration and the PAC URL response.</li><li>Configuration backups, including Unbound, and an optional tool for installing the PyDHCP module in an existing Webmin installation.</li></ul> | <ul><li>Asignación de direcciones DHCPv4 en una interfaz LAN y una subred IPv4 configuradas, con pools dinámicos y reservas estáticas MAC/IP.</li><li>Almacenamiento, renovación, liberación y vencimiento de concesiones, con comprobación ICMP opcional de conflictos de direcciones y límite de nuevas asignaciones por MAC.</li><li>Generación de configuración DHCP desde listas ACL: reservas estáticas para las entradas autorizadas, un pool dinámico para clientes desconocidos y denegación de asignaciones DHCP a las MAC bloqueadas.</li><li>Anuncio del dominio local mediante la opción DHCP 15 y de las direcciones de servidores DNS mediante la opción 6.</li><li>Reenvío DNS mediante Unbound y publicación automática de registros A/PTR locales a partir de nombres válidos de reservas estáticas y clientes con concesiones activas y no vencidas. DHCP y DNS funcionan como servicios separados.</li><li>Al regenerar la configuración, sincronización de las direcciones de escucha de Unbound, la subred LAN permitida y el dominio local con pydhcp.env.</li><li>Generación opcional del PAC y publicación mediante HTTP con Apache durante la instalación, con anuncio de su URL mediante la opción DHCP 252. El instalador comprueba la configuración de Apache y la respuesta de la URL del PAC.</li><li>Respaldos de configuración, incluida la de Unbound, y una herramienta opcional para instalar el módulo de PyDHCP en una instalación existente de Webmin.</li></ul> |
+| <ul><li>DHCPv4 address assignment on one LAN interface and one configured IPv4 subnet, with dynamic pools and static MAC/IP reservations.</li><li>Lease storage, renewal, release and expiration, with optional ICMP address-conflict checks and a limit on new allocations per MAC.</li><li>Generation of DHCP configuration from ACL lists: static reservations for authorized entries, a dynamic pool for unknown clients and denial of DHCP assignments to blocked MACs.</li><li>Advertisement of the local domain through DHCP option 15 and of DNS server addresses through option 6.</li><li>DNS forwarding through Unbound and automatic publication of local A/PTR records from valid static reservation names and active, unexpired DHCP client names. DHCP and DNS run as separate services.</li><li>On configuration regeneration, synchronization of Unbound listening addresses, permitted LAN subnet and local domain with pydhcp.env.</li><li>Optional PAC generation and HTTP hosting through Apache during installation, with URL advertisement through DHCP option 252. The installer checks Apache configuration and the PAC URL response.</li><li>Configuration backups, including Unbound, and optional tools that install two Webmin modules: PyDHCP and DNS lists. If Webmin is missing, they ask whether to install it.</li></ul> | <ul><li>Asignación de direcciones DHCPv4 en una interfaz LAN y una subred IPv4 configuradas, con pools dinámicos y reservas estáticas MAC/IP.</li><li>Almacenamiento, renovación, liberación y vencimiento de concesiones, con comprobación ICMP opcional de conflictos de direcciones y límite de nuevas asignaciones por MAC.</li><li>Generación de configuración DHCP desde listas ACL: reservas estáticas para las entradas autorizadas, un pool dinámico para clientes desconocidos y denegación de asignaciones DHCP a las MAC bloqueadas.</li><li>Anuncio del dominio local mediante la opción DHCP 15 y de las direcciones de servidores DNS mediante la opción 6.</li><li>Reenvío DNS mediante Unbound y publicación automática de registros A/PTR locales a partir de nombres válidos de reservas estáticas y clientes con concesiones activas y no vencidas. DHCP y DNS funcionan como servicios separados.</li><li>Al regenerar la configuración, sincronización de las direcciones de escucha de Unbound, la subred LAN permitida y el dominio local con pydhcp.env.</li><li>Generación opcional del PAC y publicación mediante HTTP con Apache durante la instalación, con anuncio de su URL mediante la opción DHCP 252. El instalador comprueba la configuración de Apache y la respuesta de la URL del PAC.</li><li>Respaldos de configuración, incluida la de Unbound, y herramientas opcionales que instalan dos módulos de Webmin: PyDHCP y listas DNS. Si falta Webmin, preguntan si desea instalarlo.</li></ul> |
 | **OUT OF SCOPE** | **FUERA DE ALCANCE** |
 | <ul><li>DHCPv6, BOOTP/PXE and DHCP service for multiple subnets.</li><li>LDAP integration, RFC 2136 DNS updates and advertisement of search domains through DHCP option 119.</li><li>Independent DHCP options for each host or class. DNS server addresses, the local domain and the WPAD URL are shared within the configured subnet.</li><li>Configuration of host network interfaces beyond the LAN IPv4 address, routing or router failover, and management of firewall rules or proxy access policies. DHCP ACLs govern address assignment, not network traffic.</li><li>Automatic PAC regeneration during --update, HTTPS deployment for the PAC server and JavaScript syntax validation of the PAC.</li></ul> | <ul><li>DHCPv6, BOOTP/PXE y servicio DHCP para varias subredes.</li><li>Integración con LDAP, actualizaciones DNS mediante RFC 2136 y anuncio de dominios de búsqueda mediante la opción DHCP 119.</li><li>Opciones DHCP independientes para cada host o clase. Las direcciones de servidores DNS, el dominio local y la URL WPAD son comunes a la subred configurada.</li><li>Configuración de las interfaces de red del servidor más allá de la IPv4 LAN, enrutamiento o conmutación entre routers, y gestión de reglas de firewall o políticas de acceso del proxy. Las ACL de DHCP regulan la asignación de direcciones, no el tráfico de red.</li><li>Regeneración automática del PAC durante --update, despliegue HTTPS del servidor PAC y validación de la sintaxis JavaScript del PAC.</li></ul> |
 
@@ -275,6 +280,7 @@ sudo bash pysetup.sh --help   # or -h
 | `/var/log/syslog` | `/var/log/pydhcp.log` | Writes directly to file, does not use syslog, so no `log-facility` directive is needed | Escribe directamente al archivo, no usa syslog, así que no hace falta la directiva `log-facility` |
 | *(none)* | `pysetup.log` | Installer log, written in the directory containing `pysetup.sh` and rewritten on each run. Kept out of `/var/log/pydhcp.log` so install, update and remove runs never mix with daily operation | Log del instalador, escrito en el directorio que contiene `pysetup.sh` y reescrito en cada ejecución. Se mantiene fuera de `/var/log/pydhcp.log` para que las ejecuciones de instalación, actualización y desinstalación no se mezclen con la operación diaria |
 | *(none)* | `pywebmin.log` | Webmin installer log beside `pywebmin.sh`, cleared after the root check on each run | Log del instalador Webmin junto a `pywebmin.sh`, vaciado tras comprobar root en cada ejecución |
+| *(none)* | `pydnswebmin.log` | Installer log of the DNS lists module, beside `pydnswebmin.sh`, cleared on each run | Log del instalador del módulo de listas DNS, junto a `pydnswebmin.sh`, vaciado en cada ejecución |
 | `/etc/logrotate.d/rsyslog` | `/etc/logrotate.d/pydhcp` | Weekly, one config for the whole project | Semanal, una sola configuración para todo el proyecto |
 | `journalctl -u isc-dhcp-server` | `journalctl -u pydhcpd` | Both also reach journald through systemd | Ambos llegan además a journald a través de systemd |
 
@@ -426,11 +432,13 @@ sudo bash pysetup.sh --help   # or -h
 | `tools/pyleases.sh` | ✅ | ✅ | Overwritten on update; removed on uninstall | Se sobrescribe al actualizar; se elimina al desinstalar |
 | `tools/pydhcpenv.sh` | ✅ | ✅ | Overwritten on update; removed on uninstall | Se sobrescribe al actualizar; se elimina al desinstalar |
 | `tools/pywebmin.sh` | ✅ | ✅ | Overwritten on update; removed on uninstall, which also uninstalls the Webmin module if installed | Se sobrescribe al actualizar; se elimina al desinstalar, y también desinstala el módulo Webmin si existe |
+| `tools/pydnswebmin.sh` | ✅ | ✅ | Overwritten on update; removed on uninstall, which also uninstalls the DNS lists module if installed | Se sobrescribe al actualizar; se elimina al desinstalar, y también desinstala el módulo de listas DNS si existe |
+| `blockdns.conf`, `allowdns.conf` | ⛔ | ✅ | Created if missing; existing lists are preserved on update; removed on uninstall, after the backup | Se crean si faltan; las listas existentes se conservan al actualizar; se eliminan al desinstalar, después del respaldo |
 | `pydhcpd.conf` | ⛔ | ✅ | Preserved on update; removed on uninstall | Se conserva al actualizar; se elimina al desinstalar |
 | `pydhcpd.leases` | ⛔ | ✅ | Preserved on update; removed on uninstall | Se conserva al actualizar; se elimina al desinstalar |
 | `pydhcp.env` | ⛔ | ✅ | Preserved on update; removed on uninstall | Se conserva al actualizar; se elimina al desinstalar |
 | `/var/log/pydhcp.log` | ⛔ | ✅ | Shared by the daemon, `tools/pyleases.sh` and `tools/pybk.sh`; `pysetup.sh` only creates it, and `pyleases.sh` recreates it if it is missing. Preserved on update; removed on uninstall | Lo comparten el demonio, `tools/pyleases.sh` y `tools/pybk.sh`; `pysetup.sh` solo lo crea, y `pyleases.sh` lo vuelve a crear si falta. Se conserva al actualizar; se elimina al desinstalar |
-| `/etc/scr/serviceswatch.sh` | ✅ | ✅ | Shared services watchdog. Replaced on update; removed on uninstall only if Proxymon, SMBStack and UHM are not installed | Vigilante compartido de servicios. Se reemplaza al actualizar; se elimina al desinstalar solo si Proxymon, SMBStack y UHM no están instalados |
+| `/etc/scr/serviceswatch.sh` | ✅ | ⛔ | Shared services watchdog. Replaced on update; kept on uninstall | Vigilante compartido de servicios. Se reemplaza al actualizar; se conserva al desinstalar |
 | `/etc/logrotate.d/pydhcp` | ✅ | ✅ | Policy rewritten on update; removed on uninstall | La política se reescribe al actualizar; se elimina al desinstalar |
 | System user and group `pydhcpd` | ⛔ | ✅ | Preserved on update; removed on uninstall | Se conservan al actualizar; se eliminan al desinstalar |
 | `/etc/pydhcp/acl/blockdhcp.txt` | ⛔ | ⛔ | pydhcp's own block list. Preserved on update, with owner and mode repaired; preserved on uninstall | Lista de bloqueo propia de pydhcp. Se conserva al actualizar, con propietario y permisos reparados; se conserva al desinstalar |
@@ -439,7 +447,7 @@ sudo bash pysetup.sh --help   # or -h
 | `/etc/acl/` | ⛔ | ⛔ | Administrator's own ACL lists. Preserved on update, with owner and mode of the folder and `mac-*.txt` repaired; preserved on uninstall | Listas ACL del administrador. Se conservan al actualizar, con propietario y permisos de la carpeta y de `mac-*.txt` reparados; se conservan al desinstalar |
 | `/var/www/wpad/wpad.pac` | ⛔ | ✅ | Preserved on update; removed on uninstall | Se conserva al actualizar; se elimina al desinstalar |
 | `wpad.conf` and its `Listen` line | ⛔ | ✅ | Apache site and its `Listen` line in `ports.conf`. Preserved on update; removed on uninstall | Sitio de Apache y su línea `Listen` en `ports.conf`. Se conservan al actualizar; se eliminan al desinstalar |
-| APT packages | ✅ | ⛔ | Installer packages. Missing ones are installed on update; Apache packages are installed only by `--install` when WPAD is chosen. Preserved on uninstall | Paquetes del instalador. Los que faltan se instalan al actualizar; los de Apache solo los instala `--install` si se elige WPAD. Se conservan al desinstalar |
+| APT packages | ✅ | ⛔ | Installer packages. Missing ones are installed on update; Apache packages are installed only by `--install` when WPAD is chosen. Preserved on uninstall, except Unbound if you choose to remove it | Paquetes del instalador. Los que faltan se instalan al actualizar; los de Apache solo los instala `--install` si se elige WPAD. Se conservan al desinstalar, salvo Unbound si eliges eliminarlo |
 
 > ✅ the action changes the item: it overwrites, rewrites, installs or removes it. ⛔ the action keeps its content.
 >
@@ -449,9 +457,9 @@ sudo bash pysetup.sh --help   # or -h
 >
 > `/etc/acl` permanece intacto al ejecutar `--uninstall`. Allí se guardan las listas `mac-*.txt` del administrador. `pydhcp` solo las utiliza si se ejecuta la herramienta opcional `tools/pyleases.sh`. Como `pysetup.sh` crea ese directorio, la desinstalación no elimina esos datos.
 >
-> `--uninstall` removes the project only. It never uninstalls APT packages: other projects and the system may share them.
+> `--uninstall` removes the project and keeps the APT packages, because other projects and the system may share them. Unbound is the exception: it asks whether to remove it with its configuration. Enter keeps it.
 >
-> `--uninstall` elimina solo el proyecto. Nunca desinstala paquetes APT, porque otros proyectos y el sistema pueden compartirlos.
+> `--uninstall` elimina el proyecto y conserva los paquetes APT, porque otros proyectos y el sistema pueden compartirlos. Unbound es la excepción: pregunta si lo elimina junto con su configuración. Enter lo conserva.
 
 > `blockdhcp.txt` is a different case: it is `pydhcp`'s own list, written only by `pyleases.sh` and not edited manually. It is stored under `/etc/pydhcp/acl/`, separate from the administrator's lists in `/etc/acl/`. No installer ever removes `/etc/acl`, because access control lists outlive the project that reads them, so `--uninstall` leaves it in place.
 >
@@ -668,7 +676,7 @@ sudo ls -l /etc/pydhcp/core/ /etc/pydhcp/pydhcp.env /var/log/pydhcp.log
 | `/etc/pydhcp/tools`, `/etc/unbound/unbound.conf.d` | `root:root` | `755` |
 | `/etc/pydhcp/pydhcp.env`, `/etc/pydhcp/core/pydhcpd.conf` | `root:pydhcpd` | `640` |
 | `/etc/pydhcp/core/pydhcpd.leases` | `pydhcpd:pydhcpd` | `640` |
-| `/etc/unbound/unbound.conf.d/forward.conf`, `/etc/default/unbound` | `root:root` | `644` |
+| `forward.conf`, `blockdns.conf` and `allowdns.conf` in `/etc/unbound/unbound.conf.d`, `/etc/default/unbound` | `root:root` | `644` |
 | `/var/lib/pydhcp-dns` | `root:root` | `700` |
 | `/var/lib/pydhcp-dns/records.json`, `/var/lib/pydhcp-dns/publish.lock` | `root:root` | `600` |
 
@@ -823,7 +831,6 @@ sudo bash tools/pyleases.sh
 >
 > **⚠️ WARNING -- Configuración DHCP generada:** Si administra `pydhcpd.conf` manualmente, o lo gestiona otro proyecto, como uhm con `uhmleases.sh`, no ejecute `pyleases.sh`: reemplaza el archivo completo y descarta las demás entradas.
 
-
 #### pybk
 
 <table width="100%">
@@ -853,7 +860,7 @@ sudo bash tools/pyleases.sh
 | Description | Descripción |
 |---|---|
 | **Steps**. `--restore` lists the backups by date and asks you to choose one; Enter cancels. It shows what it replaces and asks you to type `RESTORE`. It then makes a new backup and stops if that fails. PyDHCP must be installed. It works even if `pydhcp.env` is missing or damaged. | **Pasos**. `--restore` lista las copias por fecha y pide elegir una; Enter cancela. Muestra lo que reemplaza y pide escribir `RESTORE`. Después crea una copia nueva y se detiene si falla. PyDHCP debe estar instalado. Funciona aunque `pydhcp.env` falte o esté dañado. |
-| **Restored**. `/etc/pydhcp`, the `mac-*.txt` lists of `ACL_PATH`, the systemd units, the init.d script, the logrotate and cron files, `forward.conf` and `/etc/default/unbound`. Other projects that read the `mac-*.txt` lists also see the change. | **Se restaura**. `/etc/pydhcp`, las listas `mac-*.txt` de `ACL_PATH`, las unidades systemd, el script init.d, los archivos de logrotate y cron, `forward.conf` y `/etc/default/unbound`. Otros proyectos que leen las listas `mac-*.txt` también ven el cambio. |
+| **Restored**. `/etc/pydhcp`, the `mac-*.txt` lists of `ACL_PATH`, the systemd units, the init.d script, the logrotate and cron files, `forward.conf`, both DNS lists and `/etc/default/unbound`. Other projects that read the `mac-*.txt` lists also see the change. | **Se restaura**. `/etc/pydhcp`, las listas `mac-*.txt` de `ACL_PATH`, las unidades systemd, el script init.d, los archivos de logrotate y cron, `forward.conf`, las dos listas DNS y `/etc/default/unbound`. Otros proyectos que leen las listas `mac-*.txt` también ven el cambio. |
 | **Only if installed now**. WPAD and the Webmin module. Otherwise they are skipped and reported. | **Solo si están instalados ahora**. WPAD y el módulo de Webmin. Si no, se omiten y se informa. |
 | **Not restored**. `pybk.sh`, the rest of `/etc/unbound`, the DNS state and Apache's `ports.conf`. The current leases are kept; those in the backup are used only if the current list is empty. Files that exist now and are not in the backup are kept. WPAD keeps its current port, even if the backup has another one. | **No se restaura**. `pybk.sh`, el resto de `/etc/unbound`, el estado DNS y `ports.conf` de Apache. Se conservan las concesiones actuales; las de la copia solo se usan si la lista actual está vacía. Los archivos que existen hoy y no están en la copia se conservan. WPAD conserva su puerto actual, aunque la copia tenga otro. |
 | **Refused**. A damaged backup, one with unexpected files, one whose `pydhcp.env` is invalid or has another `BACKUP_DIR`, or one whose `SERVER_IP` is not on its `INTERFACESv4` interface on this server. | **Se rechaza**. Una copia dañada, una con archivos inesperados, una cuyo `pydhcp.env` es inválido o tiene otro `BACKUP_DIR`, o una cuya `SERVER_IP` no está en su interfaz `INTERFACESv4` en este servidor. |
@@ -889,10 +896,10 @@ sudo bash tools/pyleases.sh
 <table width="100%">
   <tr>
     <td style="width: 50%; vertical-align: top;">
-      <strong>pywebmin.sh</strong> — Optional installer for a PyDHCP module for Webmin. Provides a web interface to manage the pydhcpd daemon: service control (start/stop/restart/reload), active leases table, and configuration file editor. Requires Webmin to be installed on the system.
+      <strong>pywebmin.sh</strong> — Optional installer for a PyDHCP module for Webmin. Provides a web interface to manage the pydhcpd daemon: service control (start/stop/restart/reload), active leases table, and configuration file editor. Requires Webmin: if it is missing, <code>--install</code> asks whether to install it.
     </td>
     <td style="width: 50%; vertical-align: top;">
-      <strong>pywebmin.sh</strong> — Instalador opcional de un módulo PyDHCP para Webmin. Ofrece una interfaz web para administrar el servicio <code>pydhcpd</code>: iniciarlo, detenerlo, reiniciarlo o recargar su configuración; consultar las concesiones activas y editar el archivo de configuración. Requiere que Webmin esté instalado.
+      <strong>pywebmin.sh</strong> — Instalador opcional de un módulo PyDHCP para Webmin. Ofrece una interfaz web para administrar el servicio <code>pydhcpd</code>: iniciarlo, detenerlo, reiniciarlo o recargar su configuración; consultar las concesiones activas y editar el archivo de configuración. Requiere Webmin: si falta, <code>--install</code> pregunta si desea instalarlo.
     </td>
   </tr>
 </table>
@@ -919,15 +926,78 @@ sudo bash tools/pywebmin.sh --uninstall
 >
 > Requiere un usuario local con sudo; la instalación aborta si no se encuentra ninguno. El acceso se concede a la cuenta `root` de Webmin y a ese usuario. Para cualquier otro usuario de Webmin, concederlo desde **Webmin → Webmin Users**.
 
+#### pydnswebmin
+
+[![pydnswebmin](./img/pydnswebmin.png)](https://www.maravento.com/)
+
+<table width="100%">
+  <tr>
+    <td style="width: 50%; vertical-align: top;">
+      <strong>pydnswebmin.sh</strong> — Optional installer for a Webmin module that shows what the Unbound blocklist and allowlist do, and edits both. Requires Webmin: if it is missing, <code>--install</code> asks whether to install it.
+    </td>
+    <td style="width: 50%; vertical-align: top;">
+      <strong>pydnswebmin.sh</strong> — Instalador opcional de un módulo de Webmin que muestra qué hacen las listas negra y blanca de Unbound, y permite editarlas. Requiere Webmin: si falta, <code>--install</code> pregunta si desea instalarlo.
+    </td>
+  </tr>
+</table>
+
+| Feature | Description | Descripción |
+|---------|--------------|-------------|
+| **Status** | Shows whether Unbound is active and how many domains each list has. | Muestra si Unbound está activo y cuántos dominios tiene cada lista. |
+| **Activity by domain** | Blocked and allowed queries of the last 24 hours, with the number of clients and the last query. A domain no longer in the list shows only `Removed`. | Consultas bloqueadas y permitidas en las últimas 24 horas, con la cantidad de equipos y la última consulta. Un dominio que ya no está en la lista muestra solo `Quitado`. |
+| **Latest queries** | The latest 100 queries that matched a list: time, client IP, requested domain and list entry. | Las últimas 100 consultas que coincidieron con una lista: hora, IP del equipo, dominio pedido y entrada de la lista. |
+| **Show all queries** | Switch, off by default. While it is on, Unbound records every DNS query and the panel shows the latest 100, also those that match no list, with their result. Reloading or restarting Unbound turns it off. | Interruptor, apagado por defecto. Mientras está encendido, Unbound registra todas las consultas DNS y el panel muestra las últimas 100, también las que no coinciden con ninguna lista, con su resultado. Recargar o reiniciar Unbound lo apaga. |
+| **List editor** | Checks each line and validates the list with `unbound-checkconf` before saving. It keeps the previous list as `.webmin.bak`, restores it if Unbound rejects the configuration, and reloads Unbound. | Revisa cada línea y valida la lista con `unbound-checkconf` antes de guardar. Conserva la lista anterior como `.webmin.bak`, la restaura si Unbound rechaza la configuración, y recarga Unbound. |
+
+```bash
+# Install | Instalar
+sudo bash tools/pydnswebmin.sh --install
+
+# Uninstall | Desinstalar
+sudo bash tools/pydnswebmin.sh --uninstall
+```
+
+<table width="100%">
+  <tr>
+    <td style="width: 50%; vertical-align: top;">
+      With <b>Show all queries</b> on, each query shows one result.
+    </td>
+    <td style="width: 50%; vertical-align: top;">
+      Con <b>Ver todas las consultas</b> encendido, cada consulta muestra un resultado.
+    </td>
+  </tr>
+</table>
+
+| Result | Description | Descripción |
+|--------|-------------|-------------|
+| `Answered` | The DNS answered. | `Respondida`: el DNS respondió. |
+| `Blocked` | The blocklist blocked it. | `Bloqueado`: la bloqueó la lista negra. |
+| `Removed` | The blocklist blocked it, but the domain is no longer in the list. | `Quitado`: la bloqueó la lista negra, pero el dominio ya no está en ella. |
+| `Not found` | The name does not exist, or the upstream DNS blocked it. | `No existe`: el nombre no existe, o lo bloqueó el DNS externo. |
+| `Failed` | The DNS could not answer. | `Fallida`: el DNS no pudo responder. |
+
+```bash
+# Follow the queries live, with the switch on | Seguir las consultas en vivo, con el interruptor encendido
+sudo journalctl -f -u unbound
+```
+
+> The panel is not live: it shows the latest 100 queries at the moment the page loads. Press **Refresh** to see newer ones. On a busy network, 100 queries may cover only a few seconds; the rest stay in the system log.
+>
+> El panel no es en vivo: muestra las últimas 100 consultas del momento en que se carga la página. Pulsa **Actualizar** para ver las nuevas. En una red con mucho uso, 100 consultas pueden cubrir solo unos segundos; las demás quedan en el registro del sistema.
+
+> Turn on **Show all queries** only while you investigate: the system log grows quickly and stores the names each client requests. Turning it off does not delete what was recorded. It shows DNS queries, not traffic, pages or protocols.
+>
+> Enciende **Ver todas las consultas** solo mientras investigas: el registro del sistema crece rápido y guarda los nombres que pide cada equipo. Apagarlo no borra lo registrado. Muestra consultas DNS, no tráfico, páginas ni protocolos.
+
 ### serviceswatch
 
 <table width="100%">
   <tr>
     <td style="width: 50%; vertical-align: top;">
-      <code>serviceswatch.sh</code> restarts stopped services. It is shared by PyDHCP, Proxymon, SMBStack and UHM, and a server has only one copy in <code>/etc/scr/</code>. Cron runs it every minute.<br><br>For PyDHCP it checks <code>pydhcpd</code>, <code>unbound</code>, <code>pydhcp-dns.path</code>, <code>pydhcp-dns.timer</code> and <code>apache2</code>. It leaves <code>pydhcpd</code> alone while <code>pyleases.sh</code> reloads it. It ignores services that are missing or disabled.<br><br>If a restart fails, it waits ten minutes before trying that service again. It does nothing while a project update is in progress.<br><br>The installer downloads it from <a href="https://raw.githubusercontent.com/maravento/vault/master/scripts/bash/serviceswatch.sh">vault</a> only if it is missing, and <code>--update</code> replaces it with the current version. If the download fails, the installer warns and continues; run <code>--update</code> later to get it. Uninstalling removes it only when none of the four projects remains.
+      <code>serviceswatch.sh</code> restarts stopped services. It is shared by PyDHCP, Proxymon, SMBStack and UHM, and a server has only one copy in <code>/etc/scr/</code>. Cron runs it every minute.<br><br>For PyDHCP it checks <code>pydhcpd</code>, <code>unbound</code>, <code>pydhcp-dns.path</code>, <code>pydhcp-dns.timer</code> and <code>apache2</code>. It leaves <code>pydhcpd</code> alone while <code>pyleases.sh</code> reloads it. It ignores services that are missing or disabled.<br><br>If a restart fails, it waits ten minutes before trying that service again. It does nothing while a project update is in progress.<br><br>Everything it finds goes to <code>/var/log/serviceswatch.log</code>. To receive its <code>WARNING:</code> and <code>ERROR:</code> lines on your phone, and the <code>INFO: ... -up</code> ones that report a service running again, answer yes when the installation asks. It generates an <a href="https://ntfy.sh">ntfy</a> topic of its own, shows it and saves it in <code>/etc/scr/serviceswatch.topic</code>. Subscribe to it in the ntfy app. Anyone who knows the topic can read the alerts. The same alert is not repeated within one hour. If there is no connection, it is sent when it returns. The question is asked only once per server. To answer it again, delete that file and run <code>sudo bash /etc/scr/serviceswatch.sh --install</code>. Updating keeps the file.<br><br>The installer downloads it from <a href="https://raw.githubusercontent.com/maravento/vault/master/scripts/bash/serviceswatch.sh">vault</a>. Both the installation and <code>--update</code> replace it with the current version. Uninstalling the project keeps it. If the download fails, the installer warns and continues; run <code>--update</code> later to get it. <code>sudo bash /etc/scr/serviceswatch.sh --uninstall</code> removes it only when none of the four projects remains.
     </td>
     <td style="width: 50%; vertical-align: top;">
-      <code>serviceswatch.sh</code> levanta los servicios detenidos. Lo comparten PyDHCP, Proxymon, SMBStack y UHM, y un servidor tiene una sola copia en <code>/etc/scr/</code>. Cron lo ejecuta cada minuto.<br><br>Para PyDHCP revisa <code>pydhcpd</code>, <code>unbound</code>, <code>pydhcp-dns.path</code>, <code>pydhcp-dns.timer</code> y <code>apache2</code>. No toca <code>pydhcpd</code> mientras <code>pyleases.sh</code> lo recarga. Ignora los servicios que no existen o están deshabilitados.<br><br>Si un reinicio falla, espera diez minutos antes de volver a intentarlo con ese servicio. No hace nada mientras se actualiza un proyecto.<br><br>El instalador lo descarga de <a href="https://raw.githubusercontent.com/maravento/vault/master/scripts/bash/serviceswatch.sh">vault</a> solo si no existe, y <code>--update</code> lo reemplaza por la versión actual. Si la descarga falla, el instalador avisa y continúa; ejecute <code>--update</code> después para obtenerlo. La desinstalación lo quita solo cuando no queda ninguno de los cuatro proyectos.
+      <code>serviceswatch.sh</code> levanta los servicios detenidos. Lo comparten PyDHCP, Proxymon, SMBStack y UHM, y un servidor tiene una sola copia en <code>/etc/scr/</code>. Cron lo ejecuta cada minuto.<br><br>Para PyDHCP revisa <code>pydhcpd</code>, <code>unbound</code>, <code>pydhcp-dns.path</code>, <code>pydhcp-dns.timer</code> y <code>apache2</code>. No toca <code>pydhcpd</code> mientras <code>pyleases.sh</code> lo recarga. Ignora los servicios que no existen o están deshabilitados.<br><br>Si un reinicio falla, espera diez minutos antes de volver a intentarlo con ese servicio. No hace nada mientras se actualiza un proyecto.<br><br>Todo lo que encuentra va a <code>/var/log/serviceswatch.log</code>. Para recibir sus líneas <code>WARNING:</code> y <code>ERROR:</code> en el teléfono, y las <code>INFO: ... -up</code> que informan que un servicio volvió a funcionar, responda que sí cuando la instalación lo pregunte. Genera un canal propio de <a href="https://ntfy.sh">ntfy</a>, lo muestra y lo guarda en <code>/etc/scr/serviceswatch.topic</code>. Suscríbase a él en la aplicación ntfy. Quien conozca el canal puede leer los avisos. Un mismo aviso no se repite hasta pasada una hora. Si no hay conexión, se envía cuando vuelve. La pregunta se hace una sola vez por servidor. Para responderla de nuevo, borre ese archivo y ejecute <code>sudo bash /etc/scr/serviceswatch.sh --install</code>. Al actualizar se conserva.<br><br>El instalador lo descarga de <a href="https://raw.githubusercontent.com/maravento/vault/master/scripts/bash/serviceswatch.sh">vault</a>. Tanto la instalación como <code>--update</code> lo reemplazan por la versión actual. Al desinstalar el proyecto se conserva. Si la descarga falla, el instalador avisa y continúa; ejecute <code>--update</code> después para obtenerlo. <code>sudo bash /etc/scr/serviceswatch.sh --uninstall</code> lo quita solo cuando no queda ninguno de los cuatro proyectos.
     </td>
   </tr>
 </table>
@@ -935,7 +1005,7 @@ sudo bash tools/pywebmin.sh --uninstall
 ```text
 # /var/log/serviceswatch.log
 2026-12-16 11:08:01 WARNING: pydhcpd is down -alert
-2026-12-16 11:08:02 INFO: pydhcpd restarted -fixed
+2026-12-16 11:08:02 INFO: pydhcpd restarted -up
 ```
 
 > To stop a service for maintenance, disable it too: `sudo systemctl disable --now pydhcpd`. Otherwise it starts again within a minute.
@@ -977,7 +1047,6 @@ iptables -A OUTPUT -o $lan -p udp --sport 67 --dport 68 -j ACCEPT
 ```
 
 ### Logs
-
 
 <table width="100%">
   <tr>
@@ -1026,7 +1095,7 @@ iptables -A OUTPUT -o $lan -p udp --sport 67 --dport 68 -j ACCEPT
 | Log example | Meaning | Significado |
 |---|---|---|
 | `INFO: REQUEST 02:00:00:00:00:01 ignored: not authoritative` | The requested IP differs from the static reservation. The non-authoritative server stays silent. The MAC identifies the client. | La IP solicitada difiere de la reserva fija. El servidor no autoritativo guarda silencio. La MAC identifica al cliente. |
-| `INFO: NAK 02:00:00:00:00:01 Requested IP does not match offer` | The server rejects an IP different from its offer. | El servidor rechaza una IP diferente de la ofrecida. |
+| `INFO: NAK 02:00:00:00:00:01 Requested IP differs from offer` | The server rejects an IP different from its offer. | El servidor rechaza una IP diferente de la ofrecida. |
 | `INFO: NAK 02:00:00:00:00:01 Not authorized for this IP` | The authoritative server rejects an IP different from the static reservation. | El servidor autoritativo rechaza una IP diferente de la reserva fija. |
 
 #### Daemon errors
@@ -1050,6 +1119,7 @@ iptables -A OUTPUT -o $lan -p udp --sport 67 --dport 68 -j ACCEPT
 | `ERROR: Interface <IFACE> lost -abort` | The LAN interface was removed while the daemon was running. systemd restarts the daemon | La interfaz LAN se eliminó con el demonio en marcha. systemd reinicia el demonio |
 | `ERROR: Raw socket failed on <IFACE> -abort` | The daemon cannot open the interface to read packets | El demonio no puede abrir la interfaz para leer paquetes |
 | `WARNING: [1/2] cannot open /var/log/pydhcp.log`<br>`WARNING: [2/2] logging to stdout only -alert` | The log file cannot be opened. Messages go only to the journal | No se puede abrir el log. Los mensajes van solo al journal |
+| `WARNING: cannot reopen pydhcp.log -alert` | On reload, the log file cannot be opened. The daemon keeps running and messages go to the journal. Create the file owned by `pydhcpd` and reload | Al recargar, no se puede abrir el log. El demonio sigue activo y los mensajes van al journal. Cree el archivo con dueño `pydhcpd` y recargue |
 | `WARNING: pydhcp.env missing -fallback` | `pydhcp.env` does not exist. Default values are used | `pydhcp.env` no existe. Se usan los valores por defecto |
 | `WARNING: <KEY> invalid -fallback`<br>`WARNING: <KEY> low -fallback` | A numeric key in `pydhcp.env` is not a number, or is below 1. Its default is used | Una clave numérica de `pydhcp.env` no es un número, o es menor que 1. Se usa su valor por defecto |
 | `WARNING: cleanup-interval <N> < 5 -fallback` | `cleanup-interval` is below 5. It is raised to 5 | `cleanup-interval` es menor que 5. Se sube a 5 |
@@ -1110,6 +1180,9 @@ iptables -A OUTPUT -o $lan -p udp --sport 67 --dport 68 -j ACCEPT
 /etc/bak/pydhcp/pybk_<TIMESTAMP>.zip             # Selected paths archived by tools/pybk.sh, up to 3 kept
 /etc/pydhcp/core/pydhcpd.conf.webmin.bak         # Rollback copy written by the Webmin module (pywebmin.sh) on each save, 1 kept
 /etc/webmin/pydhcp/.csrf_token                   # CSRF secret for the Webmin module (pywebmin.sh), mode 0600
+/etc/unbound/unbound.conf.d/blockdns.conf.webmin.bak # Previous blocklist, written by the DNS lists module on each save
+/etc/unbound/unbound.conf.d/allowdns.conf.webmin.bak # Previous allowlist, written by the DNS lists module on each save
+/etc/webmin/pydns/.csrf_token                    # CSRF secret for the DNS lists module (pydnswebmin.sh), mode 0600
 ```
 
 ### DNS Unbound
@@ -1135,6 +1208,9 @@ iptables -A OUTPUT -o $lan -p udp --sport 67 --dport 68 -j ACCEPT
 | `core/pydhcpd.conf` | Defines the DHCP domain, client DNS addresses and named static reservations | Define el dominio DHCP, los DNS de clientes y las reservas fijas con nombre |
 | `core/pydhcpd.leases` | Supplies dynamic client names, addresses, binding states and expiry times | Proporciona nombres dinámicos, direcciones, estados y vencimientos de las concesiones |
 | `conf/forward.conf` | Installer template. Installation generates `/etc/unbound/unbound.conf.d/forward.conf` directly; it defines listeners, access-control, local zone and upstream DNS servers | Plantilla del instalador. La instalación genera directamente `/etc/unbound/unbound.conf.d/forward.conf`; define escucha, access-control, zona local y servidores DNS externos |
+| `conf/blockdns.conf`, `conf/allowdns.conf` | DNS blocklist and allowlist, installed in `/etc/unbound/unbound.conf.d/`. See Blocklist and allowlist | Listas negra y blanca de DNS, instaladas en `/etc/unbound/unbound.conf.d/`. Ver Blocklist and allowlist |
+| `tools/pydnswebmin.sh` | Optional Webmin module that shows the activity of both lists and edits them. See pydnswebmin | Módulo opcional de Webmin que muestra la actividad de las dos listas y permite editarlas. Ver pydnswebmin |
+| `tools/pybk.sh` | Backs up `/etc/unbound` and `/etc/default/unbound`. Restores `forward.conf`, both lists and `/etc/default/unbound` | Respalda `/etc/unbound` y `/etc/default/unbound`. Restaura `forward.conf`, las dos listas y `/etc/default/unbound` |
 | `unbound.service` | Runs DNS independently from the DHCP daemon; serves local records and forwards external queries | Ejecuta DNS independientemente del demonio DHCP; responde registros locales y reenvía consultas externas |
 | `core/pydns.py` | Essential synchronization component. Publishes A/PTR records using authenticated local `unbound-control`, preserving unrelated records | Componente esencial de sincronización. Publica registros A/PTR mediante `unbound-control` local autenticado y conserva registros ajenos |
 | `core/pydns.py --configure` | Synchronizes interface, access-control and local domain, then publishes names in the same invocation and lock | Sincroniza interfaz, access-control y dominio local; después publica nombres en la misma ejecución y bloqueo |
@@ -1144,6 +1220,53 @@ iptables -A OUTPUT -o $lan -p udp --sport 67 --dport 68 -j ACCEPT
 | `pydhcp-dns.timer` | Reconciles five seconds after the publication service becomes inactive; handles expirations and missing records after Unbound restarts | Reconcilia cinco segundos después de quedar inactivo el publicador; gestiona vencimientos y registros ausentes tras reiniciar Unbound |
 | `/var/lib/pydhcp-dns/records.json` | Tracks managed records so obsolete names can be removed without deleting unrelated records | Registra los datos administrados para eliminar nombres obsoletos sin borrar registros ajenos |
 | `/var/lib/pydhcp-dns/publish.lock` | Serializes direct reloads and automatic name publication | Evita ejecuciones simultáneas entre recargas directas y publicación automática |
+
+#### Blocklist and allowlist
+
+<table width="100%">
+  <tr>
+    <td style="width: 50%; vertical-align: top;">
+      Unbound checks two local lists before asking the upstream DNS servers. Both are installed with a commented example, so they block nothing until you add domains.
+    </td>
+    <td style="width: 50%; vertical-align: top;">
+      Unbound revisa dos listas locales antes de preguntar a los DNS externos. Ambas se instalan con un ejemplo comentado, así que no bloquean nada hasta que agregues dominios.
+    </td>
+  </tr>
+</table>
+
+| List | Description | Descripción |
+|---|---|---|
+| `blockdns.conf` | Blocks each domain and all its subdomains. The client receives `NXDOMAIN` | Bloquea cada dominio y todos sus subdominios. El equipo recibe `NXDOMAIN` |
+| `allowdns.conf` | Exceptions: subdomains of a blocked domain that must work. Only if the exact same name is in both lists, the block wins | Excepciones: subdominios de un dominio bloqueado que deben funcionar. Solo si el mismo nombre exacto está en ambas listas, gana el bloqueo |
+
+```text
+# /etc/unbound/unbound.conf.d/blockdns.conf
+server:
+    log-local-actions: yes
+    local-zone: "example.com" always_nxdomain
+
+# /etc/unbound/unbound.conf.d/allowdns.conf
+server:
+    local-zone: "mail.example.com" always_transparent
+```
+
+| Requested domain<br>Dominio pedido | Result with this example | Resultado con este ejemplo |
+|---|---|---|
+| `example.com`, `www.example.com` | Blocked: `example.com` is in the blocklist | Bloqueado: `example.com` está en la lista negra |
+| `mail.example.com` | Allowed: the longest matching name decides, and it is in the allowlist | Permitido: decide el nombre más largo que coincide, y está en la lista blanca |
+| `example.org` | Allowed: it is in no list | Permitido: no está en ninguna lista |
+
+```bash
+# Check and apply | Comprobar y aplicar
+sudo unbound-checkconf && sudo systemctl reload unbound
+
+# View the activity of the last hour | Ver la actividad de la última hora
+sudo journalctl -u unbound --since "1 hour ago" -g "always_(nxdomain|transparent)"
+```
+
+> Always run `unbound-checkconf` first: Unbound stops if it reloads a configuration with errors. The allowlist does not unblock what the upstream DNS servers block, and the lists only affect clients that use this server as DNS. `log-local-actions` also records the queries for local names.
+>
+> Ejecuta siempre `unbound-checkconf` primero: Unbound se detiene si recarga una configuración con errores. La lista blanca no desbloquea lo que bloquean los DNS externos, y las listas solo afectan a los equipos que usan este servidor como DNS. `log-local-actions` también registra las consultas de nombres locales.
 
 #### Resolution flow
 
@@ -1173,8 +1296,8 @@ iptables -A OUTPUT -o $lan -p udp --sport 67 --dport 68 -j ACCEPT
 | Triggers | File changes and DHCP rebuilds trigger publication. A five-second timer removes expired records and restores records after Unbound restarts | Los cambios de archivos y reconstrucciones DHCP activan la publicación. Un temporizador de cinco segundos elimina registros vencidos y repone registros después de reiniciar Unbound |
 | TTL | Local records use at most 30 seconds, bounded by dynamic lease expiry | Los registros locales utilizan hasta 30 segundos, limitados por el vencimiento de las concesiones dinámicas |
 | Ownership | `/var/lib/pydhcp-dns` is root-only (`0700`). Publication preserves unrelated records and refuses conflicting records managed elsewhere | `/var/lib/pydhcp-dns` pertenece exclusivamente a root (`0700`). La publicación conserva registros ajenos y rechaza registros en conflicto administrados externamente |
-| Updates | Code updates preserve DNS configuration. Installations without DNS integration require reinstalling | Las actualizaciones conservan la configuración DNS. Las instalaciones sin integración DNS requieren reinstalación |
-| Removal | Removes publication units/state. If PyDHCP installed Unbound, removes `forward.conf` and stops and disables Unbound. A reused Unbound gets back its previous files and its enabled/active state; files it did not have before are removed. Package dependencies remain installed | Elimina unidades/estado de publicación. Si PyDHCP instaló Unbound, elimina `forward.conf` y detiene y deshabilita Unbound. Un Unbound reutilizado recupera sus archivos anteriores y su estado habilitado/activo; los archivos que no tenía se eliminan. Conserva los paquetes instalados |
+| Updates | Code updates preserve DNS configuration. They create the DNS lists only if they are missing. Installations without DNS integration require reinstalling | Las actualizaciones conservan la configuración DNS. Crean las listas DNS solo si faltan. Las instalaciones sin integración DNS requieren reinstalación |
+| Removal | Removes publication units/state. If PyDHCP installed Unbound, removes `forward.conf` and stops and disables Unbound. Both DNS lists are always removed. A reused Unbound gets back its previous files and its enabled/active state; files it did not have before are removed. If you choose to remove Unbound, its package and configuration are removed instead. Other packages remain installed | Elimina unidades/estado de publicación. Si PyDHCP instaló Unbound, elimina `forward.conf` y detiene y deshabilita Unbound. Las dos listas DNS se eliminan siempre. Un Unbound reutilizado recupera sus archivos anteriores y su estado habilitado/activo; los archivos que no tenía se eliminan. Si eliges eliminar Unbound, se eliminan su paquete y su configuración. Los demás paquetes se conservan |
 | Configuration reloads | `pyleases.sh` and `uhmleases.sh` invoke `core/pydns.py --configure`. It synchronizes LAN interface, access-control and local zone from `pydhcp.env`, validates before replacing, and restarts Unbound only when configuration changes. Failed restarts restore the previous file | `pyleases.sh` y `uhmleases.sh` ejecutan `core/pydns.py --configure`. Sincroniza interfaz LAN, access-control y zona local desde `pydhcp.env`, valida antes de reemplazar y reinicia Unbound solamente si cambia la configuración. Restaura el archivo anterior si falla el reinicio |
 | Short names | Client suffix handling determines whether `portatil-ana` expands to the full name; verify Windows and systemd-resolved clients | El cliente determina si completa `portatil-ana` con el dominio; verifique clientes Windows y systemd-resolved |
 
@@ -1192,7 +1315,6 @@ iptables -A OUTPUT -o $lan -p udp --sport 67 --dport 68 -j ACCEPT
     </td>
   </tr>
 </table>
-
 
 | Project | Version | Status |
 | :-----: | :-----: | :----: |

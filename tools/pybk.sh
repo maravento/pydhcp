@@ -189,6 +189,8 @@ do_backup() {
         /etc/cron.d/pydhcp \
         /etc/webmin/pydhcp \
         /usr/share/webmin/pydhcp \
+        /etc/webmin/pydns \
+        /usr/share/webmin/pydns \
         /var/www/wpad \
         /etc/apache2/sites-available/wpad.conf \
         /etc/apache2/sites-enabled/wpad.conf \
@@ -197,7 +199,7 @@ do_backup() {
         if [ -e "$backup_item" ]; then
             backup_list+=("$backup_item")
         else
-            log "INFO: $(basename "$backup_item") not present"
+            log "INFO: $backup_item not found"
         fi
     done
 
@@ -273,7 +275,6 @@ keep_port() {
     return 0
 }
 
-
 # Restore one backup chosen from the list. A new backup is made first.
 do_restore() {
     local copies=() entries=() copy_name stamp choice confirm entry copy_index stage
@@ -348,7 +349,7 @@ do_restore() {
         fi
     fi
     # Entries a backup may hold; anything else stops the restore
-    allowed='^(etc/(pydhcp|unbound|webmin/pydhcp)/.*|etc/systemd/system/pydhcp(d\.service|-dns\.(service|path|timer))|etc/default/unbound|etc/(init\.d/pydhcpd|logrotate\.d/pydhcp|cron\.d/pydhcp)|(var/lib/pydhcp-dns|usr/share/webmin/pydhcp|var/www/wpad)/.*|etc/apache2/(sites-(available|enabled)/wpad|ports)\.conf)$'
+    allowed='^(etc/(pydhcp|unbound|webmin/pydhcp|webmin/pydns)/.*|etc/systemd/system/pydhcp(d\.service|-dns\.(service|path|timer))|etc/default/unbound|etc/(init\.d/pydhcpd|logrotate\.d/pydhcp|cron\.d/pydhcp)|(var/lib/pydhcp-dns|usr/share/webmin/pydhcp|usr/share/webmin/pydns|var/www/wpad)/.*|etc/apache2/(sites-(available|enabled)/wpad|ports)\.conf)$'
     mapfile -t entries < <(unzip -Z1 "${restore_tmp}/copy.zip")
     for entry in "${entries[@]}"; do
         [[ "/$entry" == "$ACL_PATH"/mac-*.txt && "${entry#"${ACL_PATH#/}"/}" != */* ]] && continue
@@ -457,22 +458,26 @@ do_restore() {
         /etc/systemd/system/pydhcp-dns.path \
         /etc/systemd/system/pydhcp-dns.timer \
         /etc/unbound/unbound.conf.d/forward.conf \
+        /etc/unbound/unbound.conf.d/blockdns.conf \
+        /etc/unbound/unbound.conf.d/allowdns.conf \
         /etc/default/unbound \
         /etc/init.d/pydhcpd \
         /etc/logrotate.d/pydhcp \
         /etc/cron.d/pydhcp \
         /etc/webmin/pydhcp \
         /usr/share/webmin/pydhcp \
+        /etc/webmin/pydns \
+        /usr/share/webmin/pydns \
         /var/www/wpad \
         /etc/apache2/sites-available/wpad.conf
     do
         restore_item="${restore_item#"$stage"}"
         [ -e "${stage}${restore_item}" ] || continue
         case "$restore_item" in
-            */webmin/pydhcp|*/wpad|*/wpad.conf)
+            */webmin/pydhcp|*/webmin/pydns|*/wpad|*/wpad.conf)
                 if [ ! -e "$restore_item" ]; then
                     case "$restore_item" in
-                        /etc/webmin/*) log "INFO: Webmin module not installed, skipped" ;;
+                        /etc/webmin/*) log "INFO: Webmin module $(basename "$restore_item") not installed, skipped" ;;
                         *.conf) log "INFO: WPAD not installed, skipped" ;;
                     esac
                     continue

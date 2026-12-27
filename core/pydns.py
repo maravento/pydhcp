@@ -245,15 +245,26 @@ def synchronize(desired, state_path, run_control=control):
             continue
 
     foreign_types = {key[:2] for key in live if key not in previous_by_key}
-    for key in desired_by_key:
-        if key[:2] in foreign_types:
-            raise DNSRecordConflict(f'{key[0]} {key[1]}')
+    conflicts = [key for key in desired_by_key if key[:2] in foreign_types]
+    if conflicts:
+        def hostname(key):
+            return key[0] if key[1] == 'A' else key[2]
+
+        blocked = {hostname(key) for key in conflicts}
+        desired_by_key = {key: record for key, record in desired_by_key.items()
+                          if hostname(key) not in blocked}
+        desired = set(desired_by_key.values())
+
+        key = min(conflicts)
+        conflict = DNSRecordConflict(f'{key[0]} {key[1]}')
 
     obsolete = set(previous_by_key) - set(desired_by_key)
     additions = [record for key, record in desired_by_key.items()
                  if key not in live
                  or live[key].split()[1] != record.split()[1]]
     if not obsolete and not additions and previous == desired:
+        if conflicts:
+            raise conflict
         return
 
     # Persist ownership before mutations so an interrupted run remains
@@ -303,6 +314,8 @@ def synchronize(desired, state_path, run_control=control):
                 f'{problem} DNS record: {key[0]} {key[1]} {key[2]}')
     temporary.write_text(json.dumps(sorted(desired)) + '\n')
     os.replace(temporary, state_path)
+    if conflicts:
+        raise conflict
 
 
 def main():

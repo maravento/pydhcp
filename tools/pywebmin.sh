@@ -14,6 +14,9 @@
 # sudo bash pywebmin.sh -h           Show this help
 # sudo bash pywebmin.sh --help       Show this help
 #
+# Webmin is required by the module.
+# --install offers to install Webmin when it is missing.
+#
 # LOG: pywebmin.log, in the directory containing this script
 #
 ################################################################################
@@ -90,12 +93,75 @@ for dep_pkg in coreutils util-linux systemd grep sed ncurses-bin perl; do
     fi
 done
 
-# dependencies (external repo)
-for dep_pkg in webmin; do
-    if [[ "$(dpkg-query -W -f='${Status}' "$dep_pkg" 2>/dev/null)" != *"ok installed"* ]]; then
-        abort "'webmin' is not installed -abort"
+require_commands() {
+    local command_name
+    for command_name in "$@"; do
+        if ! command -v "$command_name" >/dev/null 2>&1; then
+            log "ERROR: missing command '$command_name' -abort"
+            return 1
+        fi
+    done
+}
+
+require_webmin() {
+    if [ ! -d /usr/share/webmin ] && [ ! -d /etc/webmin ]; then
+        log "ERROR: Webmin is not installed on this system -abort"
+        return 1
     fi
-done
+}
+
+# check ipv4 interfaces
+list_ifaces() {
+    ip -br link show 2>/dev/null | awk '$1 != "lo" {sub(/@.*/, "", $1); printf "%s %s\n", $1, ($2 == "UP") ? "UP" : "DOWN"}'
+}
+
+list_ipv4_ifaces() {
+    local iface state
+    while read -r iface state; do
+        [ "$state" = UP ] || continue
+        if ip -4 -o addr show dev "$iface" scope global 2>/dev/null \
+            | awk '$4 != "" {found=1} END {exit !found}'; then
+            printf '%s\n' "$iface"
+        fi
+    done < <(list_ifaces)
+}
+
+check_ipv4_interfaces() {
+    local max_attempts=24 attempt=1
+
+    while (( attempt <= max_attempts )); do
+        if [ -n "$(list_ipv4_ifaces)" ]; then
+            return 0
+        fi
+        if (( attempt == 1 )); then
+            log "INFO: waiting for an interface with IPv4..."
+        fi
+        attempt=$((attempt + 1))
+        sleep 5
+    done
+
+    log "ERROR: no interface with IPv4 -abort"
+    exit 1
+}
+
+# check internet
+check_internet() {
+    local max_attempts=24 attempt=1
+
+    while (( attempt <= max_attempts )); do
+        if getent hosts www.google.com >/dev/null 2>&1; then
+            return 0
+        fi
+        if (( attempt == 1 )); then
+            log "INFO: waiting for internet..."
+        fi
+        attempt=$((attempt + 1))
+        sleep 5
+    done
+
+    log "ERROR: no internet connection -abort"
+    exit 1
+}
 
 if [ ! -f "/etc/pydhcp/core/pydhcpd.py" ]; then
     abort "pydhcpd not installed; install it first -abort"
@@ -153,7 +219,71 @@ module_conf_dir="/etc/webmin/$module_name"
 # FUNCTIONS
 # ------------------------------------------------------------------------------
 
+# Install the Webmin platform only after explicit confirmation.
+webmin_usable() {
+    [ -f /usr/share/webmin/web-lib.pl ] &&
+        [ -f /usr/share/webmin/ui-lib.pl ] &&
+        [ -d /etc/webmin ]
+}
+
+install_webmin() (
+    local repo_url="https://raw.githubusercontent.com/webmin/webmin/master"
+    local setup_script
+
+    require_commands ip awk getent apt-get mktemp rm sh sleep || return 1
+    check_ipv4_interfaces
+    check_internet
+
+    if ! command -v curl >/dev/null 2>&1; then
+        if ! apt-get update -qq || ! apt-get install -y curl; then
+            log "ERROR: cannot install curl for Webmin -abort"
+            return 1
+        fi
+    fi
+
+    setup_script=$(mktemp) || {
+        log "ERROR: cannot create Webmin setup file -abort"
+        return 1
+    }
+    trap 'rm -f -- "$setup_script"' EXIT
+
+    if ! curl --fail --silent --show-error --location --retry 3 \
+        --connect-timeout 10 --max-time 90 -o "$setup_script" \
+        "$repo_url/webmin-setup-repo.sh"; then
+        log "ERROR: cannot download Webmin repository setup -abort"
+        return 1
+    fi
+    if ! sh "$setup_script" --force --install-packages=webmin </dev/null; then
+        log "ERROR: cannot configure the Webmin APT repository -abort"
+        return 1
+    fi
+    if ! apt-get install -y --install-recommends webmin; then
+        log "ERROR: cannot install Webmin -abort"
+        return 1
+    fi
+    if ! webmin_usable; then
+        log "ERROR: Webmin installation files are incomplete -abort"
+        return 1
+    fi
+)
+
 install_module() {
+    local answer
+    require_commands dpkg-query || return 1
+    if ! webmin_usable; then
+        if [ "$(dpkg-query -W -f='${Status}' webmin 2>/dev/null)" = "install ok installed" ]; then
+            log "ERROR: Webmin installation files are incomplete -abort"
+            return 1
+        fi
+        log "INFO: PyDHCP requires Webmin, not installed"
+        if ! read -r -p 'Add the official APT repository and install Webmin? [y/N]: ' answer ||
+            [[ "$answer" != y && "$answer" != Y ]]; then
+            log "INFO: aborted by user"
+            return 0
+        fi
+        install_webmin || return 1
+    fi
+
     for module_subdir in "$module_dir/images" "$module_dir/lang" "$module_dir/help" "$module_conf_dir"; do
         if ! mkdir -p "$module_subdir"; then
             abort "cannot create $module_subdir -abort"
@@ -436,7 +566,7 @@ EOCSS
 
 if (!-f $DAEMON_BIN) {
     print "<div class='pyd-section'><div class='pyd-warning'>$text{'index_not_installed'}</div></div>\n";
-    &ui_print_footer("", "");
+    &ui_print_footer();
     exit 0;
 }
 
@@ -503,7 +633,7 @@ print "</div>\n";
 
 print "<a class='pyd-link' href='config.cgi'>&#9881; $text{'index_config'}</a>\n";
 
-&ui_print_footer("", "");
+&ui_print_footer();
 
 sub html_escape {
     my ($s) = @_;
@@ -782,7 +912,20 @@ Version 1.0 (2025)
 EOF
 
     if ! base64 -d > "$module_dir/images/icon.gif" <<'ICONEOF'
-R0lGODlhMAAwAPAAAAAAAAAAACH5BAEAAAAALAAAAAAwADAAAAKrhI+py+0Po5wqJEszCpyf7mkUiAGkOJJqiUKr2krvGS/zDdYGzusmj6vdLjPfynb0/XIVmnLZQTKfsOZU95I6W8NNUQj8yq5hcWRbzk62xOA5BIX/Pj0XML6rP9JuvJ3v4cTGAChncpFR+JSXtshIlgSm5mWWWPlYJdLVFqmxSdlpOQmayRU6isXnGHfnqEhVyBITazgbuxiFWXKlxFJ6uGpVGywsS3yMHFMAADs=
+R0lGODlhMAAwAIUAAP///+Xf7tzU6djP5s7D4KmVyKaRxqOOxB6MPJqDv5eAvZR8ux+LPSiFSCuC
+TCGCPzB+UzN8VyN8QX1grHhZqHVVp3JRpXBQpG9Oo15bjWNXkyV1Q2hUmmdUmWhTmm5OompKnGlK
+mmdIl2RGk2FFkDg0V0YyaUMvZUAuYUAtYT8uYDouWTotWTsqWjsqWToqWjoqWTspWTopWjopWf//
+/wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACH5BAEAADQALAAAAAAwADAAQAj/AGkI
+HEiwoMGDCBMibNECg0MGCCIi8OAQA4CLGDNqxDihIooWChlWHEmypMmTGD4qpAGDYQoUMGPKnEmz
+5scWL1YOZKiTBk+dPxMylEgUQQmQAocWjXh0Z4ulTJEanNECBYkPKLNmHXGixYyQDbWKzapSaFgM
+ECQ2GDlgo1uMAS54lNoTKN26CF8w3Mu3hYyBevvy/SswsGCGhAm2ZFGiseMVLVwMXOz4ceTJLRhX
+LgFZcsIZMQ6LHi24pV2sGDpEYABBw8gLCxLInk2btgILI1XcLSjSoQYHCBpkGFnhQIHjyJMnN0Bh
+ZNmFpKNL5wu2YgSJDkYSePtWgPPdiluM/xjJYaz5EEHxglWPd7r7vurTm+0p36DSpU2TPoWa3+d+
+/LvdV1R/AhJF4H8Dgsfeggw26OBAMrwn4V4wrBQaCeZlWJEI9RHUGwbXRZRdRdtxt5F3c1XnUFoR
+rVVRWyZqFFeKZpFUnoZaPXfQhDzuBRYIQAYp5JBEFkmkbiqmtlprr8VW25Oy3fZdkhBJRJFDMbrV
+kUM62nfWb8ENV1FxypWJHHNTmnWCCDiOFYIJHRZEVY/TPQidndDRSVp8CvLWp4d/eklfoPoBZRhf
+FXp4KIW8LcpQogXptcFSErAglaSUWgpYC5MWVWmACBooVYESHQiVUaCeaip/o4ZaKqgSLB/1AGRO
+xVrUrK3aShSuB0V4mGcQigasQL4KNiyeeAYEADs=
 ICONEOF
     then
         rm -f "$module_dir/images/icon.gif"
@@ -829,6 +972,7 @@ ICONEOF
 }
 
 uninstall_module() {
+    require_webmin || return 1
     if [ ! -d "$module_dir" ]; then
         info "PyDHCP Webmin module is not installed"
         return 0

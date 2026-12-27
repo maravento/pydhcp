@@ -66,7 +66,7 @@ check_requirements() {
     case "$1" in
         install)
             # Verify source files exist
-            for source_file in core/pydhcpd.py core/pydhcpd.conf conf/forward.conf service/pydhcp-dns.service service/pydhcp-dns.path service/pydhcp-dns.timer service/pydhcpd.service init.d/pydhcpd tools/pydhcpenv.sh core/pydns.py; do
+            for source_file in core/pydhcpd.py core/pydhcpd.conf conf/forward.conf conf/blockdns.conf conf/allowdns.conf service/pydhcp-dns.service service/pydhcp-dns.path service/pydhcp-dns.timer service/pydhcpd.service init.d/pydhcpd tools/pydhcpenv.sh core/pydns.py; do
                 [ -f "$script_dir/$source_file" ] || { err "[1/2] missing source file: $source_file"; abort "[2/2] run it from the project directory -abort"; }
             done
             if [ -f "$core_dir/pydhcpd.py" ]; then
@@ -346,6 +346,19 @@ PY
     fi
 }
 
+# DNS lists: create the missing ones; an existing list is never rewritten
+deploy_dns_lists() {
+    local list_name
+    dns_lists_created=false
+    for list_name in blockdns.conf allowdns.conf; do
+        [ ! -e "/etc/unbound/unbound.conf.d/$list_name" ] || continue
+        install -m 644 -o root -g root "$script_dir/conf/$list_name" \
+            "/etc/unbound/unbound.conf.d/$list_name" || return 1
+        dns_lists_created=true
+        info "created $list_name"
+    done
+}
+
 repair_install_permissions() {
     local path
     fix_dhcp_file "$install_dir" root "$daemon_owner" 1770 report directory
@@ -360,6 +373,12 @@ repair_install_permissions() {
     for path in /etc/unbound/unbound.conf.d/forward.conf \
         /etc/default/unbound; do
         fix_dhcp_file "$path" root root 644 report
+    done
+    for path in /etc/unbound/unbound.conf.d/blockdns.conf \
+        /etc/unbound/unbound.conf.d/allowdns.conf; do
+        if [ -e "$path" ] || [ -L "$path" ]; then
+            fix_dhcp_file "$path" root root 644 report
+        fi
     done
     if [ -e /var/lib/pydhcp-dns ] || [ -L /var/lib/pydhcp-dns ]; then
         fix_dhcp_file /var/lib/pydhcp-dns root root 700 report directory
@@ -715,15 +734,11 @@ register_project_cron() {
 
 # SERVICES WATCHDOG
 # Shared by PyDHCP, Proxymon, SMBStack and UHM, and downloaded from vault.
-# --install keeps the one already present; --update replaces it. A failure
-# never aborts the installer: the project works without the watchdog.
+# --install and --update replace the one already present. A failure never
+# aborts the installer: the project works without the watchdog.
 install_serviceswatch() {
     local watch_url="https://raw.githubusercontent.com/maravento/vault/refs/heads/master/scripts/bash/serviceswatch.sh"
     local watch_tmp watch_code watch_rc=0 watch_ok=0
-    if [ "$1" = install ] && [ -f /etc/scr/serviceswatch.sh ] && [ -f /etc/cron.d/serviceswatch ]; then
-        info "serviceswatch already installed"
-        return 0
-    fi
     if watch_tmp=$(mktemp); then
         watch_code=$(retry_cmd "download serviceswatch" curl -fsL --connect-timeout 15 --max-time 60 \
             -w '%{http_code}' -o "$watch_tmp" "$watch_url") || watch_rc=$?
@@ -1947,12 +1962,15 @@ read_lan_ipv4() {
 # ------------------------------------------------------------------------------
 
 do_uninstall() {
-    echo "This removes pydhcp completely from $install_dir"
-    echo "The service, init.d wrapper, log and Webmin module are also removed"
-    echo "Existing WPAD/PAC files and its Listen line are removed regardless of WPAD_ENABLED"
-    echo "A backup is taken with tools/pybk.sh before anything is removed"
-    echo "/etc/bak is NOT touched"
-    echo "Package dependencies are NOT removed"
+    local remove_unbound=false
+    echo "This will permanently remove:"
+    echo "- $install_dir: settings, tools and leases"
+    echo "- pydhcpd and DNS services, cron entries and project log"
+    echo "- Webmin modules, DNS lists and WPAD site"
+    echo "A backup is taken with pybk.sh before anything is removed"
+    echo "/etc/bak and /etc/acl are NOT touched"
+    echo "Other package dependencies are NOT removed"
+    echo "Unbound is asked for separately"
     confirm "Proceed with uninstall? This cannot be undone." "n" \
         || {
             info "Aborted by user"
@@ -1969,6 +1987,12 @@ do_uninstall() {
         exit 0
     fi
 
+    # Unbound is asked for apart: another service may still use it
+    if [ "$(dpkg-query -W -f='${db:Status-Status}' unbound 2>/dev/null)" = installed ] \
+        && confirm "Remove Unbound and its configuration too?" "n"; then
+        remove_unbound=true
+    fi
+
     local backup_script="$install_dir/tools/pybk.sh"
     if [ ! -f "$backup_script" ]; then
         verify_source "$script_dir/tools/pybk.sh"
@@ -1982,7 +2006,17 @@ do_uninstall() {
 
     systemctl stop pydhcp-dns.path pydhcp-dns.timer pydhcp-dns.service 2>/dev/null || true
     systemctl disable pydhcp-dns.path pydhcp-dns.timer 2>/dev/null || true
-    if [ -f "$install_dir/.unbound-reused" ]; then
+    rm -f -- /etc/unbound/unbound.conf.d/{blockdns,allowdns}.conf{,.webmin.bak,.tmp}
+    info "removed the DNS lists"
+    # dpkg refuses the removal if another package needs Unbound
+    if "$remove_unbound" && ! dpkg --purge unbound >/dev/null 2>&1; then
+        warn "cannot remove the Unbound package, kept -alert"
+        remove_unbound=false
+    fi
+    if "$remove_unbound"; then
+        rm -f -- /etc/unbound/unbound.conf.d/forward.conf{,.bak} /etc/default/unbound{,.bak}
+        info "removed the Unbound package"
+    elif [ -f "$install_dir/.unbound-reused" ]; then
         # Reused Unbound: put back its files and its enabled/active state
         local unbound_file unbound_enabled unbound_active
         unbound_enabled=$(sed -n 's/^enabled=//p' "$install_dir/.unbound-reused")
@@ -2005,10 +2039,16 @@ do_uninstall() {
         else
             systemctl stop unbound 2>/dev/null || true
         fi
+        info "Unbound: previous configuration restored"
     else
         systemctl stop unbound 2>/dev/null || true
         systemctl disable unbound 2>/dev/null || true
         rm -f /etc/unbound/unbound.conf.d/forward.conf
+        if systemctl is-active --quiet unbound; then
+            warn "cannot stop Unbound -alert"
+        else
+            info "stopped and disabled Unbound, package kept"
+        fi
     fi
     rm -f -- /etc/unbound/unbound.conf.d/forward.conf.pydns.bak
     rm -f /etc/systemd/system/pydhcp-dns.{service,path,timer}
@@ -2027,7 +2067,12 @@ do_uninstall() {
     rm -f /etc/cron.d/pydhcp /etc/cron.d/pydhcp.update-disabled
 
     if [ -x "$install_dir/tools/pywebmin.sh" ] && [ -d /usr/share/webmin/pydhcp ]; then
-        "$install_dir/tools/pywebmin.sh" --uninstall && info "removed Webmin module"
+        "$install_dir/tools/pywebmin.sh" --uninstall \
+            || warn "cannot remove the Webmin module -alert"
+    fi
+    if [ -x "$install_dir/tools/pydnswebmin.sh" ] && [ -d /usr/share/webmin/pydns ]; then
+        "$install_dir/tools/pydnswebmin.sh" --uninstall \
+            || warn "cannot remove the DNS lists module -alert"
     fi
 
     remove_wpad "$wpad_port_value"
@@ -2047,10 +2092,6 @@ do_uninstall() {
 
     systemctl daemon-reload
 
-    if [ -f /etc/scr/serviceswatch.sh ]; then
-        bash /etc/scr/serviceswatch.sh --uninstall || warn "cannot remove serviceswatch -alert"
-    fi
-
     info "pydhcpd has been removed from system"
     rm -f "$pydhcp_log_file"
 }
@@ -2067,7 +2108,7 @@ do_update() {
     install_deps
     update_reset /etc/cron.d/pydhcp
     local file
-    for file in core/pydhcpd.py service/pydhcpd.service init.d/pydhcpd tools/pydhcpenv.sh tools/pyleases.sh tools/pybk.sh tools/pywebmin.sh core/pydns.py service/pydhcp-dns.service service/pydhcp-dns.path service/pydhcp-dns.timer; do
+    for file in core/pydhcpd.py service/pydhcpd.service init.d/pydhcpd tools/pydhcpenv.sh tools/pyleases.sh tools/pybk.sh tools/pywebmin.sh tools/pydnswebmin.sh conf/blockdns.conf conf/allowdns.conf core/pydns.py service/pydhcp-dns.service service/pydhcp-dns.path service/pydhcp-dns.timer; do
         verify_source "$script_dir/$file"
     done
     # Wait for a running watchdog before copying files
@@ -2076,7 +2117,7 @@ do_update() {
     update_file "$script_dir/core/pydns.py" "$core_dir/pydns.py" 750 root:root
     update_file "$script_dir/service/pydhcpd.service" "$service_file" 644 root:root
     update_file "$script_dir/init.d/pydhcpd" "$init_file" 750 root:root
-    for file in pydhcpenv.sh pyleases.sh pybk.sh pywebmin.sh; do
+    for file in pydhcpenv.sh pyleases.sh pybk.sh pywebmin.sh pydnswebmin.sh; do
         local mode=750
         [ "$file" != pydhcpenv.sh ] || mode=644
         update_file "$script_dir/tools/$file" "$install_dir/tools/$file" "$mode" root:root
@@ -2121,6 +2162,11 @@ do_update() {
     update_stop_service pydhcpd
     update_wait_jobs
     update_apply
+    deploy_dns_lists || update_error "cannot create the DNS lists"
+    if "$dns_lists_created" && systemctl is-active --quiet unbound; then
+        { unbound-checkconf >/dev/null && systemctl reload unbound; } \
+            || warn "DNS lists not loaded, check unbound.conf.d -alert"
+    fi
     repair_install_permissions
     # Repair the ACL directory modes set by --install; lists are never rewritten
     acl_prepare "$acl_mac_dir" 700 600 "$acl_limited_file" "$acl_unlimited_file"
@@ -2161,7 +2207,7 @@ PY_ROTATE
     done
     register_project_cron || update_error "cannot regenerate pydhcp cron"
     update_finish
-    install_serviceswatch update
+    install_serviceswatch
     info "pydhcpd updated"
 }
 
@@ -2522,6 +2568,7 @@ ENVEOF
 DAEMON_OPTS=""
 DNS_DEFAULTS
     fix_dhcp_file /etc/default/unbound root root 644 report
+    deploy_dns_lists || abort "cannot create the DNS lists -abort"
     unbound-control-setup || abort "cannot prepare unbound control -abort"
     unbound-checkconf || abort "unbound config check failed -abort"
     systemctl daemon-reload \
@@ -2543,7 +2590,7 @@ DNS_DEFAULTS
         || abort "cannot install pydhcpenv.sh -abort"
     info "updated tools/pydhcpenv.sh"
 
-    for tool_script in pyleases.sh pywebmin.sh pybk.sh; do
+    for tool_script in pyleases.sh pywebmin.sh pydnswebmin.sh pybk.sh; do
         if [ -f "$script_dir/tools/$tool_script" ]; then
             verify_source "$script_dir/tools/$tool_script"
             cp "$script_dir/tools/$tool_script" "$install_dir/tools/$tool_script" \
@@ -2622,7 +2669,7 @@ EOF
     systemctl enable --now pydhcp-dns.path pydhcp-dns.timer \
         || abort "cannot enable pydhcp-dns timer -abort"
     systemctl start pydhcp-dns.service || abort "cannot publish DNS names -abort"
-    install_serviceswatch install
+    install_serviceswatch
     info "pydhcpd installed and running"
     info "configuration in $core_dir/pydhcpd.conf"
     info "interface $(grep INTERFACESv4 "$install_dir/pydhcp.env" | cut -d= -f2 | tr -d '"')"

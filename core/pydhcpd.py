@@ -2199,8 +2199,10 @@ def main():
     def reload_config(signum, frame):
         for h in logging.getLogger().handlers:
             if isinstance(h, logging.FileHandler):
-                h.close()
-                h.stream = h._open()
+                try:
+                    h.setStream(h._open()).close()
+                except OSError:
+                    log.warning("cannot reopen pydhcp.log -alert")
         log.info("SIGHUP received — reloading configuration...")
         try:
             new_config = DHCPConfig()
