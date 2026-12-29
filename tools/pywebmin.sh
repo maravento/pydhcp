@@ -267,6 +267,10 @@ install_webmin() (
     fi
 )
 
+# ------------------------------------------------------------------------------
+# INSTALL
+# ------------------------------------------------------------------------------
+
 install_module() {
     local answer
     require_commands dpkg-query || return 1
@@ -611,7 +615,7 @@ if (@leases) {
     for my $l (@leases) {
         my $ip = &html_escape($l->{ip});
         my $mac = &html_escape($l->{mac});
-        my $host = $l->{hostname}
+        my $host = length($l->{hostname})
             ? &html_escape($l->{hostname})
             : '<span style="color:#aaa">--</span>';
         my $ends = &html_escape($l->{ends});
@@ -678,7 +682,7 @@ sub parse_active_leases {
         push @result, {
             ip => $ip,
             mac => lc($mac),
-            hostname => $hostname || '',
+            hostname => $hostname // '',
             ends => strftime('%Y/%m/%d %H:%M:%S', localtime($ends_epoch)),
             binding => $binding || 'active',
         };
@@ -801,7 +805,9 @@ if (($in{'action'} || '') eq 'save' && defined $in{'conf_content'}) {
                 my $backed_up = 1;
                 if (-f $CONF_FILE) {
                     my $dest = "$CONF_FILE.webmin.bak";
-                    unless (-l $dest) {
+                    if (-l $dest) {
+                        $backed_up = 0;
+                    } else {
                         $backed_up = copy($CONF_FILE, $dest);
                         chmod(0640, $dest);
                     }
@@ -971,6 +977,10 @@ ICONEOF
     unset webmin_port
 }
 
+# ------------------------------------------------------------------------------
+# UNINSTALL
+# ------------------------------------------------------------------------------
+
 uninstall_module() {
     require_webmin || return 1
     if [ ! -d "$module_dir" ]; then
@@ -1026,16 +1036,14 @@ main() {
         case "$1" in
             --install)
                 install_module
-                log "INFO: pywebmin done"
-                exit 0
+                return
                 ;;
             --uninstall)
                 uninstall_module
-                log "INFO: pywebmin done"
-                exit 0
+                return
                 ;;
             *)
-                err "invalid option '$1' -abort"
+                err "invalid option -abort"
                 echo ""
                 show_usage
                 exit 1
@@ -1053,17 +1061,14 @@ main() {
         case $menu_option in
             1)
                 install_module
-                log "INFO: pywebmin done"
-                exit 0
+                break
                 ;;
             2)
                 uninstall_module
-                log "INFO: pywebmin done"
-                exit 0
+                break
                 ;;
             3)
-                log "INFO: pywebmin done"
-                exit 0
+                break
                 ;;
             *)
                 info "invalid option -retry"
@@ -1074,3 +1079,9 @@ main() {
 }
 
 main "$@"
+
+# ------------------------------------------------------------------------------
+# END
+# ------------------------------------------------------------------------------
+
+log "INFO: pywebmin done"

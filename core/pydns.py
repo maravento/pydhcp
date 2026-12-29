@@ -146,13 +146,13 @@ def read_records(values, now):
     if configured[1].lower() != domain:
         raise ValueError('DHCP domain != SERV_DOMAIN. Rebuild .conf')
     blocked = {mac.lower() for mac in re.findall(
-        r'\bsubclass\s+"blockdhcp"\s+1:([^\s;]+)\s*;', config)}
+        r'(?i)\bsubclass\s+"blockdhcp"\s+1:([^\s;]+)\s*;', config)}
     candidates = []
     reserved_ips = set()
     reserved_macs = set()
-    for match in re.finditer(r'\bhost\s+(\S+)\s*\{([^{}]*)\}', config):
-        mac = re.search(r'hardware\s+ethernet\s+([^\s;]+)\s*;', match[2])
-        address = re.search(r'fixed-address\s+([^\s;]+)\s*;', match[2])
+    for match in re.finditer(r'(?i)\bhost\s+(\S+)\s*\{([^{}]*)\}', config):
+        mac = re.search(r'(?i)hardware\s+ethernet\s+([^\s;]+)\s*;', match[2])
+        address = re.search(r'(?i)fixed-address\s+([^\s;]+)\s*;', match[2])
         if not mac or not address or not UH_MAC.fullmatch(mac[1]):
             continue
         try:

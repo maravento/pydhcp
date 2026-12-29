@@ -547,6 +547,7 @@ unset env_specs env_spec env_path env_owner_want env_perms_want
 unset env_owner env_perms
 
 # LOAD_CONF
+# Load the shared reader and select BACKUP_DIR and ACL_PATH
 if ! source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/pydhcpenv.sh" 2>/dev/null; then
     log "ERROR: cannot load pydhcpenv.sh -abort"
     exit 1
@@ -554,6 +555,7 @@ fi
 env_keys='BACKUP_DIR ACL_PATH'
 unset BACKUP_DIR
 # LOAD
+# Read both keys for backups and allow a missing ACL_PATH on restore
 if [ "${1:-}" = "--restore" ]; then
     BACKUP_DIR="/etc/bak/pydhcp"
     # Empty when the file cannot be read; do_restore takes it from the backup
@@ -564,6 +566,7 @@ else
 fi
 
 # KEY CHECK
+# Check BACKUP_DIR and require ACL_PATH outside restore mode
 key_errors=()
 for env_key in ACL_PATH; do
     if [ "${1:-}" = "--restore" ]; then break; fi

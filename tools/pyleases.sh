@@ -653,6 +653,7 @@ fi
 unset key_errors key_error env_key
 
 # FALLBACK
+# Keep defensive defaults after key validation
 if [[ -z "${DAEMON_USER:-}" ]]; then
     log "WARNING: DAEMON_USER defaults to pydhcpd -fallback"
     DAEMON_USER="${DAEMON_USER:-pydhcpd}"

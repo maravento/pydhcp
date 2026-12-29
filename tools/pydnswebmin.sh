@@ -267,6 +267,10 @@ install_webmin() (
     fi
 )
 
+# ------------------------------------------------------------------------------
+# INSTALL
+# ------------------------------------------------------------------------------
+
 install_module() {
     local answer
     require_commands dpkg-query || return 1
@@ -928,6 +932,10 @@ ICONEOF
     unset webmin_port
 }
 
+# ------------------------------------------------------------------------------
+# UNINSTALL
+# ------------------------------------------------------------------------------
+
 uninstall_module() {
     require_webmin || return 1
     if [ ! -d "$module_dir" ]; then
@@ -983,16 +991,14 @@ main() {
         case "$1" in
             --install)
                 install_module
-                log "INFO: pydnswebmin done"
-                exit 0
+                return
                 ;;
             --uninstall)
                 uninstall_module
-                log "INFO: pydnswebmin done"
-                exit 0
+                return
                 ;;
             *)
-                err "invalid option '$1' -abort"
+                err "invalid option -abort"
                 echo ""
                 show_usage
                 exit 1
@@ -1010,17 +1016,14 @@ main() {
         case $menu_option in
             1)
                 install_module
-                log "INFO: pydnswebmin done"
-                exit 0
+                break
                 ;;
             2)
                 uninstall_module
-                log "INFO: pydnswebmin done"
-                exit 0
+                break
                 ;;
             3)
-                log "INFO: pydnswebmin done"
-                exit 0
+                break
                 ;;
             *)
                 info "invalid option -retry"
@@ -1031,3 +1034,9 @@ main() {
 }
 
 main "$@"
+
+# ------------------------------------------------------------------------------
+# END
+# ------------------------------------------------------------------------------
+
+log "INFO: pydnswebmin done"

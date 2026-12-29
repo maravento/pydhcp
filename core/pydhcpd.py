@@ -160,6 +160,7 @@ OPT_LEASE_TIME = 51
 OPT_MSG_TYPE = 53
 OPT_SERVER_ID = 54
 OPT_MESSAGE = 56
+OPT_CLIENT_ID = 61
 OPT_WPAD = 252
 OPT_END = 255
 OPT_PAD = 0
@@ -174,7 +175,7 @@ def _pad_to_min_bootp(packet):
     return packet
 
 
-CONCAT_OPTS = {3, 6}
+CONCAT_OPTS = {3, 6, OPT_CLIENT_ID}
 
 # =============================================================================
 # CONFIG ERROR
@@ -274,6 +275,18 @@ def parse_defaults(path):
 # =============================================================================
 
 
+# Directives read from pydhcpd.conf; only lowercase is accepted
+_KEYWORDS = re.compile(
+    r'(?<![\w.:-])(?:abandon-lease-time|allow|authoritative|broadcast-address|'
+    r'class|cleanup-interval|code|declines|default-lease-time|deny|'
+    r'dhcp-client-identifier|domain-name|domain-name-servers|duplicates|'
+    r'ethernet|false|fixed-address|hardware|host|'
+    r'known-clients|match|max-lease-time|members|min-lease-time|netmask|not|'
+    r'of|one-lease-per-client|option|pick-first-value|ping-check|ping-timeout|'
+    r'pool|range|routers|server-identifier|subclass|subnet|text|true|'
+    r'unknown-clients|wpad)(?![\w.:-])', re.IGNORECASE)
+
+
 class DHCPConfig:
     def __init__(self):
         self.server_id = ""
@@ -313,8 +326,11 @@ class DHCPConfig:
         if not os.path.isfile(path):
             raise ConfigError(f"{os.path.basename(path)} file not found")
 
-        with open(path) as f:
-            raw = f.read()
+        try:
+            with open(path) as f:
+                raw = f.read()
+        except UnicodeDecodeError as err:
+            raise ConfigError("cannot decode pydhcpd.conf") from err
 
         raw = re.sub(
             r'"(?:[^"\\]|\\.)*"|#[^\n]*',
@@ -495,6 +511,13 @@ class DHCPConfig:
         return None
 
     def _parse(self, raw):
+        # Quoted text and host names are values, not directives
+        words = re.sub(r'"(?:[^"\\]|\\.)*"|(?<=\bhost)\s+[^\s{]+', ' ', raw,
+                       flags=re.IGNORECASE)
+        for m in _KEYWORDS.finditer(words):
+            if m.group(0) != m.group(0).lower():
+                raise ConfigError(f"{m.group(0)} must be lowercase")
+
         m = re.search(r'\bcleanup-interval\s+(\d+)\s*;', raw)
         if m:
             requested = int(m.group(1))
@@ -951,6 +974,10 @@ class LeaseManager:
             return False
         return True
 
+    def _eligible_addresses(self, mac):
+        return next((addrs for entry, addrs in self.pool_list
+                     if self._pool_admits(entry, mac)), ())
+
     def pool_lease_for(self, mac):
         # Same pool-selection logic as allocate(): the first pool that admits
         # this MAC, not always the first pool declared. Used by the "deny
@@ -987,7 +1014,7 @@ class LeaseManager:
             self._quarantine[ip] = time.time() + duration
 
     def allocate(self, mac, hostname, requested_ip=None, hint_ip=None,
-                 persist=True, provisional=False):
+                 persist=True, provisional=False, pending_ip=None):
         mac = mac.lower()
         # Rate-limit per client MAC (chaddr) so that multiple clients behind
         # the same relay do not share a single rate-limit bucket.
@@ -1038,8 +1065,15 @@ class LeaseManager:
                         if resv and resv[0] == mac and resv[1] > now:
                             renewing_own_ip = True
                 if len(bucket) >= self._RATE_LIMIT_MAX and not renewing_own_ip:
-                    log.warning("Rate-limit hit: %.17s -alert", rate_key)
-                    return None, None, "rate limited"
+                    own_ip = None
+                    if provisional:
+                        own_ip = self._get_own_ip(mac, now, addrs,
+                                                  pending_ip or hint_ip)
+                    if not own_ip or self._quarantine.get(own_ip, 0) > now:
+                        log.warning("Rate-limit hit: %.17s -alert", rate_key)
+                        return None, None, "rate limited"
+                    # The client already holds this IP: offer it again.
+                    hint_ip = own_ip
 
                 def _held_by_other(ip):
                     lease = self.leases.get(ip)
@@ -1055,10 +1089,7 @@ class LeaseManager:
                 def _grant(ip):
                     nonlocal snapshot_to_save
                     if provisional:
-                        # Short-lived, in-memory-only hold — never a real
-                        # lease, never persisted, self-expires in seconds.
-                        self._reservations[ip] = (mac,
-                                                  now + self._RESERVATION_TTL)
+                        self._reserve_locked(ip, mac, now)
                     else:
                         # Enforce one pool lease per MAC: drop any other pool
                         # lease this MAC already holds so granting `ip` never
@@ -1136,11 +1167,12 @@ class LeaseManager:
             if persist and snapshot_to_save is not None:
                 self._save_snapshot(snapshot_to_save)
 
-    def _get_pool_ip(self, mac, now=None, addrs=None):
-        if now is None:
-            now = time.time()
-        if addrs is None:
-            addrs = self.pool
+    def _get_own_ip(self, mac, now, addrs, preferred=None):
+        """IP this MAC already holds; a preferred reservation goes first."""
+        if preferred in addrs:
+            owner, expiry = self._reservations.get(preferred, (None, 0))
+            if owner == mac and expiry > now:
+                return preferred
 
         existing = self.get_by_mac(mac)
         if existing and existing.ip in addrs:
@@ -1149,6 +1181,18 @@ class LeaseManager:
         for ip, (resv_mac, expiry) in self._reservations.items():
             if resv_mac == mac and expiry > now and ip in addrs:
                 return ip
+
+        return None
+
+    def _get_pool_ip(self, mac, now=None, addrs=None):
+        if now is None:
+            now = time.time()
+        if addrs is None:
+            addrs = self.pool
+
+        own_ip = self._get_own_ip(mac, now, addrs)
+        if own_ip:
+            return own_ip
 
         static_ips = set(self.config.static_hosts.values())
         active_ips = {ip for ip,
@@ -1164,6 +1208,10 @@ class LeaseManager:
         # internal state, see README, Fixed values
         self._alloc_counter = (self._alloc_counter + 1) % (2**16)
         return sorted_free[idx]
+
+    def _reserve_locked(self, ip, mac, now):
+        # Short-lived, in-memory-only hold until REQUEST or expiry.
+        self._reservations[ip] = (mac, now + self._RESERVATION_TTL)
 
     def _create_lease_locked(self, ip, mac, hostname, duration):
         # Caller must hold self.lock. Mutates self.leases and returns a
@@ -1212,15 +1260,19 @@ class LeaseManager:
                     pass
                 raise
 
-    def release_owned(self, mac, ip):
-        # Release a single lease only when it is currently held by this MAC.
+    def release_owned(self, mac, ip, *, decline=False):
+        # Release a single lease only when it is currently held by this MAC,
+        # with its provisional hold. A DECLINE also quarantines the IP.
         # Returns True if a lease was removed, False otherwise.
         mac = mac.lower()
         with self.lock:
             lease = self.leases.get(ip)
-            if not lease or lease.mac != mac:
+            if not lease or lease.mac != mac or lease.is_expired():
                 return False
             del self.leases[ip]
+            self.release_reservation_owned(mac, ip)
+            if decline:
+                self.quarantine_ip(ip)
             snapshot = dict(self.leases)
         self._save_snapshot(snapshot)
         return True
@@ -1366,9 +1418,16 @@ def parse_packet(data):
     return pkt
 
 
+def _append_client_id(options, client_id):
+    # RFC 6842: echo the identifier from this message, if present.
+    for start in range(0, len(client_id), 255):
+        part = client_id[start:start + 255]
+        options.extend(bytes([OPT_CLIENT_ID, len(part)]) + part)
+
+
 def build_packet(msg_type, xid, mac_str, offered_ip, server_ip, config,
                  lease_time,
-                 broadcast=True, giaddr="0.0.0.0"):
+                 broadcast=True, giaddr="0.0.0.0", client_id=b""):
     if not config.netmask:
         log.warning("netmask not configured -alert")
         return b""
@@ -1424,6 +1483,7 @@ def build_packet(msg_type, xid, mac_str, offered_ip, server_ip, config,
     if config.wpad_url:
         add_opt(OPT_WPAD, config.wpad_url.encode())
 
+    _append_client_id(options, client_id)
     options += bytes([OPT_END])
 
     return _pad_to_min_bootp(bytes(pkt) + bytes(options))
@@ -1582,8 +1642,11 @@ class DHCPServer:
                 for ip in stale:
                     log.info("Removing lease %.15s (outside new pool)", ip)
                     del self.leases.leases[ip]
-                stale_resv = [ip for ip in list(self.leases._reservations)
-                              if ip not in new_pool]
+                stale_resv = [
+                    ip for ip, (mac, _) in self.leases._reservations.items()
+                    if mac in new_config.static_hosts
+                    or ip not in self.leases._eligible_addresses(mac)
+                ]
                 for ip in stale_resv:
                     del self.leases._reservations[ip]
                 snapshot = dict(self.leases.leases) if stale else None
@@ -1789,7 +1852,10 @@ class DHCPServer:
             with self._config_lock:
                 config_deny_declines = self.config.deny_declines
 
-            if config_deny_declines:
+            sid_opt = pkt["options"].get(OPT_SERVER_ID, b"")
+            wrong_server = (
+                len(sid_opt) == 4 and bytes_to_ip(sid_opt) != self.server_ip)
+            if config_deny_declines or wrong_server:
                 log.info("DECLINE from %.17s ignored -skip", mac)
             else:
                 # RFC 2131 4.4.5: the declined address travels in the
@@ -1800,8 +1866,7 @@ class DHCPServer:
                 declined_ip = pkt.get("requested_ip", "0.0.0.0")
                 if declined_ip == "0.0.0.0":
                     declined_ip = pkt.get("ciaddr", "0.0.0.0")
-                if self.leases.release_owned(mac, declined_ip):
-                    self.leases.quarantine_ip(declined_ip)
+                if self.leases.release_owned(mac, declined_ip, decline=True):
                     log.info("DECLINE %.17s %.15s quarantined", mac,
                              declined_ip)
                 else:
@@ -1824,6 +1889,9 @@ class DHCPServer:
                 log.info("RELEASE from %.17s not owned -skip", mac)
 
         elif msg_type == MSG_INFORM:
+            # A client may leave ciaddr empty: use its source address.
+            if pkt["ciaddr"] == "0.0.0.0":
+                pkt["ciaddr"] = src_ip
             self._handle_inform(pkt, mac, hostname, log_hostname)
 
         else:
@@ -1831,6 +1899,8 @@ class DHCPServer:
 
     def _handle_inform(self, pkt, mac, hostname, log_hostname):
         _log_client_message("INFORM", mac, log_hostname)
+        if pkt["ciaddr"] == "0.0.0.0":
+            return
         use_broadcast = self._should_broadcast(pkt)
 
         with self._config_lock:
@@ -1842,6 +1912,7 @@ class DHCPServer:
         reply = build_packet(MSG_ACK, pkt["xid"], mac, "0.0.0.0",
                              self.server_ip, config_snapshot, None,
                              broadcast=use_broadcast,
+                             client_id=pkt["options"].get(OPT_CLIENT_ID, b""),
                              giaddr=pkt.get("giaddr", "0.0.0.0"))
         if reply:
             self._send(reply, giaddr=pkt.get("giaddr", "0.0.0.0"),
@@ -1850,9 +1921,12 @@ class DHCPServer:
     def _handle_discover(self, pkt, mac, hostname, log_hostname):
         _log_client_message("DISCOVER", mac, log_hostname)
 
+        xid_hex = (pkt["xid"].hex(), mac, pkt.get("giaddr", "0.0.0.0"))
+        with self._pending_lock:
+            pending_ip = self._pending.get(xid_hex)
+
         with self._config_lock:
             config_snapshot = self.config
-            server_ip_snapshot = self.server_ip
             config_deny_duplicates = config_snapshot.deny_duplicates
             config_ping_check = config_snapshot.ping_check
             config_ping_timeout = config_snapshot.ping_timeout
@@ -1861,22 +1935,23 @@ class DHCPServer:
                 and not config_snapshot.static_hosts.get(mac)):
             with self.leases.lock:
                 existing = self.leases.get_by_mac(mac)
-                eligible_addrs = next(
-                    (addrs for entry, addrs in self.leases.pool_list
-                     if self.leases._pool_admits(entry, mac)), ())
+                eligible_addrs = self.leases._eligible_addresses(mac)
                 if existing and existing.ip in eligible_addrs:
                     offered_ip = existing.ip
+                    self.leases._reserve_locked(offered_ip, mac, time.time())
                     lease_time = self.leases.pool_lease_for(mac)
                     alloc_reason = None
                 else:
                     (offered_ip, lease_time,
                      alloc_reason) = self.leases.allocate(
                         mac, hostname, hint_ip=pkt.get("requested_ip"),
-                        persist=False, provisional=True)
+                        persist=False, provisional=True,
+                        pending_ip=pending_ip)
         else:
             offered_ip, lease_time, alloc_reason = self.leases.allocate(
                 mac, hostname, hint_ip=pkt.get("requested_ip"),
-                persist=False, provisional=True)
+                persist=False, provisional=True,
+                pending_ip=pending_ip)
 
         if not offered_ip:
             if alloc_reason and "blockdhcp" in alloc_reason:
@@ -1890,21 +1965,38 @@ class DHCPServer:
         is_own_ip = existing_lease and existing_lease.ip == offered_ip
 
         def _send_offer():
-            xid_hex = (pkt["xid"].hex(), mac, pkt.get("giaddr", "0.0.0.0"))
-            with self._pending_lock:
-                self._pending[xid_hex] = offered_ip
-                if len(self._pending) > 1024:
-                    self._pending.popitem(last=False)
+            with self._config_lock, self.leases.lock:
+                fixed = self.config.static_hosts.get(mac)
+                if fixed:
+                    if fixed != offered_ip:
+                        return
+                    duration = self.config.default_lease
+                else:
+                    owner, _ = self.leases._reservations.get(
+                        offered_ip, (None, 0))
+                    now = time.time()
+                    if (owner != mac or
+                            self.leases._quarantine.get(offered_ip, 0) > now):
+                        return
+                    self.leases._reserve_locked(offered_ip, mac, now)
+                    duration = self.leases.pool_lease_for(mac)
 
-            use_broadcast = self._should_broadcast(pkt)
-            reply = build_packet(MSG_OFFER, pkt["xid"], mac, offered_ip,
-                                 server_ip_snapshot, config_snapshot,
-                                 lease_time, broadcast=use_broadcast,
-                                 giaddr=pkt.get("giaddr", "0.0.0.0"))
-            if reply:
-                self._send(reply, giaddr=pkt.get("giaddr", "0.0.0.0"),
-                           ciaddr=pkt.get("ciaddr", "0.0.0.0"))
-                log.info("OFFER %.17s → %.15s", mac, offered_ip)
+                with self._pending_lock:
+                    self._pending[xid_hex] = offered_ip
+                    if len(self._pending) > 1024:
+                        self._pending.popitem(last=False)
+
+                use_broadcast = self._should_broadcast(pkt)
+                reply = build_packet(MSG_OFFER, pkt["xid"], mac, offered_ip,
+                                     self.server_ip, self.config,
+                                     duration, broadcast=use_broadcast,
+                                     client_id=pkt["options"].get(
+                                         OPT_CLIENT_ID, b""),
+                                     giaddr=pkt.get("giaddr", "0.0.0.0"))
+                if reply:
+                    self._send(reply, giaddr=pkt.get("giaddr", "0.0.0.0"),
+                               ciaddr=pkt.get("ciaddr", "0.0.0.0"))
+                    log.info("OFFER %.17s → %.15s", mac, offered_ip)
 
         if config_ping_check and not is_static and not is_own_ip:
             if _ping_inflight.acquire(blocking=False):
@@ -1951,16 +2043,7 @@ class DHCPServer:
         elif ciaddr and ciaddr != "0.0.0.0":
             target_ip = ciaddr
         else:
-            existing = self.leases.get_by_mac(mac)
-            target_ip = existing.ip if existing else None
-
-        if target_ip is None:
-            # RFC 2131 §4.3.2: a REQUEST is only valid in SELECTING
-            # (requested-ip set), INIT-REBOOT (requested-ip set) or
-            # RENEWING/REBINDING (ciaddr set). One with neither and no
-            # lease on record for this MAC is not a real client state —
-            # honoring it would hand out a full, persisted lease with no
-            # DISCOVER/ping-check and no proof of possession.
+            # RFC 2131 section 4.3.2 requires option 50 or ciaddr.
             log.info("REQUEST from %.17s no ciaddr -skip", mac)
             return
 
@@ -1971,19 +2054,23 @@ class DHCPServer:
                 log.info("REQUEST wrong server, %.17s -skip", mac)
                 return
 
+        with self._config_lock:
+            config_snapshot = self.config
+            server_ip_snapshot = self.server_ip
+            config_auth = config_snapshot.authoritative
+
         with self._pending_lock:
             pending_ip = self._pending.get(xid_key)
         if pending_ip and target_ip and target_ip != pending_ip:
+            if not config_auth:
+                # The offer stays: the client may repeat this REQUEST.
+                log.info("REQUEST %s ignored: not authoritative", mac)
+                return
             # Drop the stale offer: the client will restart with a new xid.
             with self._pending_lock:
                 self._pending.pop(xid_key, None)
             self._send_nak(pkt, mac, "Requested IP does not match offer")
             return
-
-        with self._config_lock:
-            config_snapshot = self.config
-            server_ip_snapshot = self.server_ip
-            config_auth = config_snapshot.authoritative
 
         if target_ip:
             static_ip = self.leases.get_static(mac)
@@ -2017,6 +2104,7 @@ class DHCPServer:
         reply = build_packet(MSG_ACK, pkt["xid"], mac, offered_ip,
                              server_ip_snapshot, config_snapshot, lease_time,
                              broadcast=use_broadcast,
+                             client_id=pkt["options"].get(OPT_CLIENT_ID, b""),
                              giaddr=pkt.get("giaddr", "0.0.0.0"))
         if reply:
             self._send(reply, giaddr=pkt.get("giaddr", "0.0.0.0"),
@@ -2043,6 +2131,7 @@ class DHCPServer:
         if reason:
             msg = reason.encode("ascii", errors="replace")[:255]
             opts += bytes([OPT_MESSAGE, len(msg)]) + msg
+        _append_client_id(opts, pkt["options"].get(OPT_CLIENT_ID, b""))
         opts.append(OPT_END)
         self._send(_pad_to_min_bootp(bytes(nak) + bytes(opts)),
                    giaddr=pkt.get("giaddr", "0.0.0.0"),
