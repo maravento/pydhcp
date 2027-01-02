@@ -70,16 +70,16 @@ if ! (umask 077; : >> "$script_lock") 2>/dev/null ||
     echo "$(date '+%Y-%m-%d %H:%M:%S') ERROR: cannot open $(basename "$script_lock") -abort" >&2
     exit 1
 fi
-script_lock_rc=0
-flock -w 10 -E 75 200 || script_lock_rc=$?
-if (( script_lock_rc == 75 )); then
+lock_status=0
+flock -w 10 -E 75 200 || lock_status=$?
+if (( lock_status == 75 )); then
     log "INFO: another pyleases execution is in progress -skip"
     exit 75
-elif (( script_lock_rc != 0 )); then
+elif (( lock_status != 0 )); then
     log "ERROR: cannot acquire pyleases lock -abort"
     exit 1
 fi
-unset script_lock_rc
+unset lock_status
 
 # dependencies
 if ! command -v awk >/dev/null 2>&1; then
@@ -121,7 +121,7 @@ ip_to_int() {
 }
 
 temp_files=()
-pydhcpd_needs_restart=0
+pydhcpd_needsrestart=0
 cleanup_temp() {
     local check_file
     for check_file in "${temp_files[@]+"${temp_files[@]}"}"; do
@@ -129,7 +129,7 @@ cleanup_temp() {
     done
     # Lockfile is NOT removed: deleting it creates a TOCTOU race
     # where two processes could flock different inodes of the same path.
-    if [ "$pydhcpd_needs_restart" = "1" ]; then
+    if [ "$pydhcpd_needsrestart" = "1" ]; then
         systemctl reset-failed pydhcpd 2>/dev/null || true
         systemctl is-active --quiet pydhcpd || systemctl start pydhcpd
     fi
@@ -335,16 +335,16 @@ dedup_mac_vs() {
 check_duplicate() {
     # mac-*.txt vs itself: fatal, admin must fix by hand
     shopt -s nullglob
-    local acl_mac_files=("$ACL_PATH"/mac-*.txt)
+    local acl_macfiles=("$ACL_PATH"/mac-*.txt)
     shopt -u nullglob
-    if (( ${#acl_mac_files[@]} > 0 )); then
+    if (( ${#acl_macfiles[@]} > 0 )); then
         local field_count field_name dup_macs dup_mac duplicate_message has_error=0
         for field_count in 2 3 4; do
             case $field_count in 2) field_name="MAC" ;; 3) field_name="IP" ;; 4) field_name="hostname" ;; esac
             if [[ "$field_count" == 2 || "$field_count" == 4 ]]; then
-                dup_macs=$(cut -d';' -f"$field_count" "${acl_mac_files[@]}" 2>/dev/null | tr '[:upper:]' '[:lower:]' | sort | uniq -d)
+                dup_macs=$(cut -d';' -f"$field_count" "${acl_macfiles[@]}" 2>/dev/null | tr '[:upper:]' '[:lower:]' | sort | uniq -d)
             else
-                dup_macs=$(cut -d';' -f${field_count} "${acl_mac_files[@]}" 2>/dev/null | sort | uniq -d)
+                dup_macs=$(cut -d';' -f${field_count} "${acl_macfiles[@]}" 2>/dev/null | sort | uniq -d)
             fi
             if [[ -n "$dup_macs" ]]; then
                 while IFS= read -r dup_mac; do
@@ -366,7 +366,7 @@ check_duplicate() {
     fi
 
     # blockdhcp.txt vs itself and vs mac-*.txt (MAC only)
-    dedup_mac_vs "$ACL_BLOCK_FILE" "blockdhcp.txt" "${acl_mac_files[@]}"
+    dedup_mac_vs "$ACL_BLOCK_FILE" "blockdhcp.txt" "${acl_macfiles[@]}"
 }
 
 # IP RANGE GUARD
@@ -381,26 +381,26 @@ check_mac_ip_ranges() {
     local mac_files=("$ACL_PATH"/mac-*.txt)
     shopt -u nullglob
     [[ ${#mac_files[@]} -eq 0 ]] && return
-    local pool_start_int pool_end_int client_ip_int server_ip_int netmask_int network_int broadcast_int has_error=0
-    pool_start_int=$(ip_to_int "$SERV_INI_RANGE_BLOCK"); pool_end_int=$(ip_to_int "$SERV_END_RANGE_BLOCK")
-    server_ip_int=$(ip_to_int "$SERVER_IP"); netmask_int=$(ip_to_int "$SERV_MASK")
+    local pool_startint pool_endint clientip_int serverip_int netmask_int network_int broadcast_int has_error=0
+    pool_startint=$(ip_to_int "$SERV_INI_RANGE_BLOCK"); pool_endint=$(ip_to_int "$SERV_END_RANGE_BLOCK")
+    serverip_int=$(ip_to_int "$SERVER_IP"); netmask_int=$(ip_to_int "$SERV_MASK")
     network_int=$(( $(ip_to_int "$SERV_SUBNET") & netmask_int ))
     broadcast_int=$(( network_int | (0xFFFFFFFF ^ netmask_int) ))
     local mac_addr client_ip acl_status
     while IFS=';' read -r acl_status mac_addr client_ip _; do
         [[ "$acl_status" != "a" || -z "$client_ip" ]] && continue
         [[ "$client_ip" =~ $UH_IPV4 ]] || continue
-        client_ip_int=$(ip_to_int "$client_ip")
-        if (( (client_ip_int & netmask_int) != network_int )); then
+        clientip_int=$(ip_to_int "$client_ip")
+        if (( (clientip_int & netmask_int) != network_int )); then
             log "WARNING: $mac_addr: IP outside subnet -alert"
             has_error=1
-        elif (( client_ip_int == network_int || client_ip_int == broadcast_int )); then
+        elif (( clientip_int == network_int || clientip_int == broadcast_int )); then
             log "WARNING: $mac_addr: IP is net/broadcast -alert"
             has_error=1
-        elif (( client_ip_int == server_ip_int )); then
+        elif (( clientip_int == serverip_int )); then
             log "WARNING: $mac_addr: IP same as SERVER_IP -alert"
             has_error=1
-        elif (( client_ip_int >= pool_start_int && client_ip_int <= pool_end_int )); then
+        elif (( clientip_int >= pool_startint && clientip_int <= pool_endint )); then
             log "WARNING: $mac_addr: IP inside blockdhcp pool -alert"
             has_error=1
         fi
@@ -514,18 +514,18 @@ normalize_acl_lists() {
     local ip_re='[0-9.]+'
     local host_re='[A-Za-z0-9._-]{1,63}'
     # Fixed-address list: "#" is a valid way to deactivate an entry.
-    local commentable_no_epoch_pattern="^#?a;${mac_re};${ip_re};${host_re};$"
+    local acl_fixedpattern="^#?a;${mac_re};${ip_re};${host_re};$"
     # blockdhcp.txt: no "#" variant -- a leading "#" is malformed there.
-    local strict_no_epoch_pattern="^a;${mac_re};${ip_re};${host_re};$"
+    local acl_blockpattern="^a;${mac_re};${ip_re};${host_re};$"
 
     shopt -s nullglob
     mac_files=("$ACL_PATH"/mac-*.txt)
     shopt -u nullglob
     for check_file in "${mac_files[@]}"; do
-        normalize_acl_file "$check_file" "$commentable_no_epoch_pattern"
+        normalize_acl_file "$check_file" "$acl_fixedpattern"
         order_acl_list "$check_file" -t';' -k3,3V
     done
-    normalize_acl_file "$ACL_BLOCK_FILE" "$strict_no_epoch_pattern" 1 drop
+    normalize_acl_file "$ACL_BLOCK_FILE" "$acl_blockpattern" 1 drop
     order_acl_list "$ACL_BLOCK_FILE" -V
 }
 
@@ -538,17 +538,17 @@ normalize_acl_lists() {
 pydhcp_env="/etc/pydhcp/pydhcp.env"
 env_specs=("$pydhcp_env root:pydhcpd 640")
 for env_spec in "${env_specs[@]}"; do
-    read -r env_path env_owner_want env_perms_want <<< "$env_spec"
+    read -r env_path env_owner env_perms <<< "$env_spec"
     if [ ! -f "$env_path" ]; then
         log "ERROR: $(basename "$env_path") not found -abort"
         exit 1
     fi
-    env_owner=$(stat -c '%U:%G' "$env_path" 2>/dev/null)
-    env_perms=$(stat -c '%a' "$env_path" 2>/dev/null)
-    if [[ "$env_owner" != "$env_owner_want" ]] \
-       || [[ "$env_perms" != "$env_perms_want" ]]; then
-        if chown "$env_owner_want" "$env_path" 2>/dev/null \
-           && chmod "$env_perms_want" "$env_path" 2>/dev/null; then
+    real_owner=$(stat -c '%U:%G' "$env_path" 2>/dev/null)
+    real_perms=$(stat -c '%a' "$env_path" 2>/dev/null)
+    if [[ "$real_owner" != "$env_owner" ]] \
+       || [[ "$real_perms" != "$env_perms" ]]; then
+        if chown "$env_owner" "$env_path" 2>/dev/null \
+           && chmod "$env_perms" "$env_path" 2>/dev/null; then
             log "INFO: $(basename "$env_path") perms fixed -fixed"
         else
             log "ERROR: cannot fix $(basename "$env_path") perms -abort"
@@ -556,8 +556,8 @@ for env_spec in "${env_specs[@]}"; do
         fi
     fi
 done
-unset env_specs env_spec env_path env_owner_want env_perms_want
-unset env_owner env_perms
+unset env_specs env_spec env_path env_owner env_perms
+unset real_owner real_perms
 
 # LOAD_CONF
 # Reads keys as data instead of sourcing the file, so a tampered or
@@ -681,9 +681,9 @@ fi
 # already stopped the daemon and rewritten pydhcpd.conf. Catching it here,
 # before any destructive action, avoids leaving the daemon down over a config
 # mistake that could have been caught up front.
-server_ip_int=$(ip_to_int "$SERVER_IP")
-if (( server_ip_int >= $(ip_to_int "$SERV_INI_RANGE_BLOCK") \
-      && server_ip_int <= $(ip_to_int "$SERV_END_RANGE_BLOCK") )); then
+serverip_int=$(ip_to_int "$SERVER_IP")
+if (( serverip_int >= $(ip_to_int "$SERV_INI_RANGE_BLOCK") \
+      && serverip_int <= $(ip_to_int "$SERV_END_RANGE_BLOCK") )); then
     log "ERROR: SERVER_IP overlaps DHCP block range -abort"
     exit 1
 fi
@@ -696,8 +696,8 @@ wpad_url="http://$SERVER_IP:$WPAD_PORT/wpad.pac"
 
 wpad_ready=0
 if [ "$WPAD_ENABLED" = true ]; then
-    if wpad_http_code=$(curl -fsS --noproxy '*' --max-time 5 -o /dev/null --write-out '%{http_code}' "$wpad_url") \
-       && [ "$wpad_http_code" = 200 ]; then
+    if wpad_httpcode=$(curl -fsS --noproxy '*' --max-time 5 -o /dev/null --write-out '%{http_code}' "$wpad_url") \
+       && [ "$wpad_httpcode" = 200 ]; then
         wpad_ready=1
     else
         log "WARNING: WPAD_ENABLED=true but not served -alert"
@@ -713,11 +713,11 @@ else
 fi
 
 if [ "$PING_CHECK_ENABLED" = true ]; then
-    ping_check_line="ping-check true;"
-    ping_timeout_line="ping-timeout $PING_TIMEOUT_SECONDS;"
+    ping_checkline="ping-check true;"
+    ping_timeoutline="ping-timeout $PING_TIMEOUT_SECONDS;"
 else
-    ping_check_line="ping-check false;"
-    ping_timeout_line=""
+    ping_checkline="ping-check false;"
+    ping_timeoutline=""
 fi
 
 # ------------------------------------------------------------------------------
@@ -737,8 +737,8 @@ check_mac_ip_ranges
 is_pydhcp() {
     leases_file="$PYDHCPD_LEASES"
     dhcp_conf="$DHCPDv4_CONF"
-    dhcp_conf_temp=$(mktemp "/etc/pydhcp/.pydhcpd.conf.XXXXXX") || { log "ERROR: cannot create config temp; check /etc/pydhcp -abort"; exit 1; }
-    temp_files+=("$dhcp_conf_temp")
+    conf_tmpfile=$(mktemp "/etc/pydhcp/.pydhcpd.conf.XXXXXX") || { log "ERROR: cannot create config temp; check /etc/pydhcp -abort"; exit 1; }
+    temp_files+=("$conf_tmpfile")
 
     # Log lines below do not carry the function name -- they use short,
     # generic phrasing instead.
@@ -748,8 +748,8 @@ is_pydhcp() {
         # function and restore it on return -- restore only if it was
         # actually on before (a plain "set -o pipefail" would wrongly
         # re-enable it for a caller that had it off).
-        local pipefail_was_on=0
-        [[ "$(set +o | grep -c 'set -o pipefail')" == "1" ]] && pipefail_was_on=1
+        local pipefail_wason=0
+        [[ "$(set +o | grep -c 'set -o pipefail')" == "1" ]] && pipefail_wason=1
         set +o pipefail
 
         local temp_leases parsed_line=0
@@ -786,11 +786,11 @@ is_pydhcp() {
                         line_lease="a;$mac_address;$ip_address;$client_name;"
 
                         shopt -s nullglob
-                        acl_mac_files=("$ACL_PATH"/mac-*.txt)
+                        acl_macfiles=("$ACL_PATH"/mac-*.txt)
                         shopt -u nullglob
-                        if [ ${#acl_mac_files[@]} -gt 0 ] && grep -qi "^a;${mac_address};" "${acl_mac_files[@]}" 2>/dev/null; then
+                        if [ ${#acl_macfiles[@]} -gt 0 ] && grep -qi "^a;${mac_address};" "${acl_macfiles[@]}" 2>/dev/null; then
                             echo "$lease_content" >> "$temp_leases"
-                        elif [ ${#acl_mac_files[@]} -gt 0 ] && grep -qi "^#a;${mac_address};" "${acl_mac_files[@]}" 2>/dev/null; then
+                        elif [ ${#acl_macfiles[@]} -gt 0 ] && grep -qi "^#a;${mac_address};" "${acl_macfiles[@]}" 2>/dev/null; then
                             log "INFO: $mac_address deactivated (lease discarded)"
                         elif grep -qi "^a;${mac_address};" "$ACL_BLOCK_FILE" 2>/dev/null; then
                             log "INFO: $mac_address blocked (lease discarded)"
@@ -829,8 +829,8 @@ is_pydhcp() {
 
         # Restore pipefail to whatever it was before entering this function.
         # Explicit "if" + "return 0" so the function success does not
-        # depend on the pipefail_was_on value being truthy.
-        if (( pipefail_was_on )); then
+        # depend on the pipefail_wason value being truthy.
+        if (( pipefail_wason )); then
             set -o pipefail
         fi
         return 0
@@ -848,9 +848,9 @@ $wpad_header
 server-identifier $SERVER_IP;
 deny duplicates;
 deny declines;
-$ping_check_line
-$ping_timeout_line
-" >"$dhcp_conf_temp"
+$ping_checkline
+$ping_timeoutline
+" >"$conf_tmpfile"
 
         shopt -s nullglob
         acl_files=("$ACL_PATH"/mac-*.txt)
@@ -890,14 +890,14 @@ $ping_timeout_line
 host $user_source {
     hardware ethernet $mac_source;
     fixed-address $ip_source;
-}" >>"$dhcp_conf_temp"
+}" >>"$conf_tmpfile"
             fi
         done <<< "$acl_sources"
 
         echo '
 class "blockdhcp" {
     match pick-first-value (option dhcp-client-identifier, hardware);
-}' >>"$dhcp_conf_temp"
+}' >>"$conf_tmpfile"
 
         # MACs active in mac-*.txt never join blockdhcp, even if
         # dedup_mac_vs() could not rewrite blockdhcp.txt
@@ -912,10 +912,10 @@ class "blockdhcp" {
             grep -h '^#a;' "$ACL_PATH"/mac-*.txt 2>/dev/null | cut -d ';' -f 2 || true
         } | grep -E "$UH_MAC" | tr '[:upper:]' '[:lower:]' | sort -u | grep -vxF -f <(printf '%s\n' "$keep_macs") \
           | while IFS= read -r mac_list; do
-                printf 'subclass "blockdhcp" 1:%s;\n' "$mac_list" >>"$dhcp_conf_temp"
+                printf 'subclass "blockdhcp" 1:%s;\n' "$mac_list" >>"$conf_tmpfile"
             done || true
 
-        echo "" >>"$dhcp_conf_temp"
+        echo "" >>"$conf_tmpfile"
 
         echo "subnet $SERV_SUBNET netmask $SERV_MASK {
     $wpad_subnet
@@ -935,7 +935,7 @@ class "blockdhcp" {
         deny members of \"blockdhcp\";
         range $SERV_INI_RANGE_BLOCK $SERV_END_RANGE_BLOCK;
     }
-}" >>"$dhcp_conf_temp"
+}" >>"$conf_tmpfile"
 
         # Keep a backup of the previous config in case the new one is faulty.
         # -P copies a symlink as a symlink, so a restore can never read its target.
@@ -948,7 +948,7 @@ class "blockdhcp" {
                 exit 1
             fi
         fi
-        if ! mv -fT -- "$dhcp_conf_temp" "$dhcp_conf"; then
+        if ! mv -fT -- "$conf_tmpfile" "$dhcp_conf"; then
             log "ERROR: cannot replace $(basename "$dhcp_conf") -abort"
             exit 1
         fi
@@ -964,10 +964,10 @@ class "blockdhcp" {
         line_patterns=$(mktemp) || { log "ERROR: cannot create temp file; check /tmp -abort"; exit 1; }
         temp_files+=("${line_patterns}")
         shopt -s nullglob
-        acl_mac_files=("$ACL_PATH"/mac-*.txt)
+        acl_macfiles=("$ACL_PATH"/mac-*.txt)
         shopt -u nullglob
-        if [ ${#acl_mac_files[@]} -gt 0 ]; then
-            { grep -hiE '^a;[0-9a-f:]+;' "${acl_mac_files[@]}" 2>/dev/null || true; } | cut -d ";" -f2 | tr '[:upper:]' '[:lower:]' | sort -u >"$file_temp"
+        if [ ${#acl_macfiles[@]} -gt 0 ]; then
+            { grep -hiE '^a;[0-9a-f:]+;' "${acl_macfiles[@]}" 2>/dev/null || true; } | cut -d ";" -f2 | tr '[:upper:]' '[:lower:]' | sort -u >"$file_temp"
         else
             : >"$file_temp"
         fi
@@ -1012,10 +1012,10 @@ class "blockdhcp" {
         # mac-*.txt: sorted by IP (field 3). Purely cosmetic -- update_dhcp_conf()
         # and the pydhcpd.py host{} parsing are both order-independent.
         shopt -s nullglob
-        local order_mac_files=("$ACL_PATH"/mac-*.txt)
+        local acl_orderfiles=("$ACL_PATH"/mac-*.txt)
         shopt -u nullglob
         local normalize_file
-        for normalize_file in "${order_mac_files[@]}"; do
+        for normalize_file in "${acl_orderfiles[@]}"; do
             sort -t';' -k3,3V "$normalize_file" -o "$normalize_file"
         done
     }
@@ -1027,7 +1027,7 @@ class "blockdhcp" {
         log "ERROR: pydhcpd still active, stop failed -abort"
         exit 1
     fi
-    pydhcpd_needs_restart=1
+    pydhcpd_needsrestart=1
     read_leases
     order_files_acl
     update_dhcp_conf
@@ -1057,7 +1057,7 @@ class "blockdhcp" {
             exit 1
         fi
     fi
-    pydhcpd_needs_restart=0
+    pydhcpd_needsrestart=0
 }
 
 is_pydhcp

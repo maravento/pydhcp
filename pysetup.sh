@@ -81,16 +81,16 @@ check_requirements() {
 
             check_ipv4_interfaces
             check_internet
-            lan_change_requested=false
-            choose_lan_interface "${PYDHCP_LAN_IFACE:-}"
-            iface_selected="$lan_iface_answer"
-            read_lan_ipv4 "$iface_selected" "${PYDHCP_SERVER_IP:-}"
-            if [[ -t 0 && -z "${PYDHCP_LAN_IFACE:-}${PYDHCP_SERVER_IP:-}" ]]; then
+            lan_changerequested=false
+            choose_lan_interface "${pydhcp_laniface:-}"
+            iface_selected="$lan_ifaceanswer"
+            read_lan_ipv4 "$iface_selected" "${pydhcp_serverip:-}"
+            if [[ -t 0 && -z "${pydhcp_laniface:-}${pydhcp_serverip:-}" ]]; then
                 select_pydhcp_lan_settings "$iface_selected"
             else
-                check_static_lan "$iface_selected" "${lan_cidr_answer%/*}"
+                check_static_lan "$iface_selected" "${lan_cidranswer%/*}"
             fi
-            check_dns_port "${lan_cidr_answer%/*}"
+            check_dns_port "${lan_cidranswer%/*}"
             return 0
             ;;
         update)
@@ -116,14 +116,14 @@ check_requirements() {
 }
 
 check_wpad_requirements() {
-    if [ -n "${PYDHCP_SQUID_PORT:-}" ]; then
+    if [ -n "${pydhcp_squidport:-}" ]; then
         local squid_status=0
         detect_squid_port "$1" >/dev/null || squid_status=$?
-        [ "$squid_status" -ne 3 ] || abort "PYDHCP_SQUID_PORT is not a valid port -abort"
+        [ "$squid_status" -ne 3 ] || abort "pydhcp_squidport is not a valid port -abort"
     fi
     check_conflicts "web server" nginx lighttpd caddy
     verify_source "$script_dir/conf/wpad.conf"
-    check_port tcp "$wpad_port_value" "WPAD server"
+    check_port tcp "$wpad_portvalue" "WPAD server"
 
 }
 
@@ -145,7 +145,7 @@ fi
 # with daily operation. Rewritten on each run.
 log_file="${script_dir}/pysetup.log"
 { > "$log_file"; } 2>/dev/null || true
-pydhcp_log_file="/var/log/pydhcp.log"
+pydhcp_logfile="/var/log/pydhcp.log"
 log() {
     local msg="$(date '+%Y-%m-%d %H:%M:%S') $1"
     echo "$msg" >> "$log_file" 2>/dev/null || true
@@ -248,26 +248,26 @@ service_file="/etc/systemd/system/pydhcpd.service"
 init_file="/etc/init.d/pydhcpd"
 daemon_owner="pydhcpd"
 
-wpad_port_value="18800"
+wpad_portvalue="18800"
 wpad_root="/var/www/wpad"
-wpad_vhost_dest="/etc/apache2/sites-available/wpad.conf"
-wpad_vhost_enabled="/etc/apache2/sites-enabled/wpad.conf"
+wpad_vhostfile="/etc/apache2/sites-available/wpad.conf"
+wpad_vhostlink="/etc/apache2/sites-enabled/wpad.conf"
 apache_ports="/etc/apache2/ports.conf"
 
 # ACL layout. Two groups, by who owns the list:
-# - acl_mac_dir holds the administrator's own lists (mac-*.txt), edited by hand.
-# - acl_dhcp_dir holds pydhcp's own list (blockdhcp.txt), written by
+# - acl_macdir holds the administrator's own lists (mac-*.txt), edited by hand.
+# - acl_dhcpdir holds pydhcp's own list (blockdhcp.txt), written by
 #   pyleases.sh alone.
 # Uninstall preserves both ACL locations.
 # pydhcp.env itself is written with these already resolved -- it is parsed
 # key=value (never sourced), so a "$VAR" inside it would be stored as that
 # literal string, not as a path.
-acl_base_dir="/etc/acl"
-acl_mac_dir="$acl_base_dir"
-acl_dhcp_dir="$install_dir/acl"
-acl_limited_file="${acl_mac_dir}/mac-limited.txt"
-acl_unlimited_file="${acl_mac_dir}/mac-unlimited.txt"
-acl_block_file="${acl_dhcp_dir}/blockdhcp.txt"
+acl_basedir="/etc/acl"
+acl_macdir="$acl_basedir"
+acl_dhcpdir="$install_dir/acl"
+acl_limitedfile="${acl_macdir}/mac-limited.txt"
+acl_unlimitedfile="${acl_macdir}/mac-unlimited.txt"
+acl_blockfile="${acl_dhcpdir}/blockdhcp.txt"
 
 info() { log "INFO: $*"; }
 warn() { log "WARNING: $*"; }
@@ -349,12 +349,12 @@ PY
 # DNS lists: create the missing ones; an existing list is never rewritten
 deploy_dns_lists() {
     local list_name
-    dns_lists_created=false
+    dns_listscreated=false
     for list_name in blockdns.conf allowdns.conf; do
         [ ! -e "/etc/unbound/unbound.conf.d/$list_name" ] || continue
         install -m 644 -o root -g root "$script_dir/conf/$list_name" \
             "/etc/unbound/unbound.conf.d/$list_name" || return 1
-        dns_lists_created=true
+        dns_listscreated=true
         info "created $list_name"
     done
 }
@@ -403,15 +403,15 @@ update_error() {
 }
 
 update_reset() {
-    update_cron_file="$1"
+    update_cronfile="$1"
     update_files=()
     update_jobs=()
     update_services=()
-    update_stopped_services=()
+    update_stoppedservices=()
     update_copying=0
-    update_cron_paused=0
-    update_cron_existed=0
-    update_cron_already_paused=0
+    update_cronpaused=0
+    update_cronexisted=0
+    update_pausedbefore=0
 }
 
 update_file() {
@@ -530,25 +530,25 @@ update_backup() {
 }
 
 update_begin() {
-    export UPDATE_CRON_OWNER="$$"
+    export update_cronowner="$$"
     trap 'update_cleanup "$?"' EXIT
-    local disabled="${update_cron_file}.update-disabled"
-    [ ! -L "${update_cron_file}.lock" ] || update_error "invalid cron lock: $update_cron_file"
-    (umask 077; : >> "${update_cron_file}.lock") || update_error "cannot open cron lock: $update_cron_file"
-    exec 203>"${update_cron_file}.lock" || update_error "cannot open cron lock: $update_cron_file"
-    flock -n 203 || update_error "cron file is being changed: $(basename "$update_cron_file")"
+    local disabled="${update_cronfile}.update-disabled"
+    [ ! -L "${update_cronfile}.lock" ] || update_error "invalid cron lock: $update_cronfile"
+    (umask 077; : >> "${update_cronfile}.lock") || update_error "cannot open cron lock: $update_cronfile"
+    exec 203>"${update_cronfile}.lock" || update_error "cannot open cron lock: $update_cronfile"
+    flock -n 203 || update_error "cron file is being changed: $(basename "$update_cronfile")"
     if [ -e "$disabled" ] || [ -L "$disabled" ]; then
         [ -f "$disabled" ] && [ ! -L "$disabled" ] || update_error "invalid paused cron: $(basename "$disabled")"
-        [ ! -e "$update_cron_file" ] || update_error "both active and paused cron exist: $(basename "$update_cron_file")"
-        update_cron_already_paused=1
-        update_cron_paused=1
-    elif [ -e "$update_cron_file" ]; then
-        mv -T -- "$update_cron_file" "$disabled" || update_error "cannot pause cron: $update_cron_file"
-        update_cron_existed=1
-        update_cron_paused=1
+        [ ! -e "$update_cronfile" ] || update_error "both active and paused cron exist: $(basename "$update_cronfile")"
+        update_pausedbefore=1
+        update_cronpaused=1
+    elif [ -e "$update_cronfile" ]; then
+        mv -T -- "$update_cronfile" "$disabled" || update_error "cannot pause cron: $update_cronfile"
+        update_cronexisted=1
+        update_cronpaused=1
     else
-        (umask 077; set -C; : > "$disabled") || update_error "cannot pause cron: $update_cron_file"
-        update_cron_paused=1
+        (umask 077; set -C; : > "$disabled") || update_error "cannot pause cron: $update_cronfile"
+        update_cronpaused=1
     fi
     exec 203>&-
 }
@@ -594,7 +594,7 @@ update_stop_service() {
             update_error "[2/2] unexpected service state"
             ;;
     esac
-    update_stopped_services+=("$unit")
+    update_stoppedservices+=("$unit")
     systemctl stop "$unit" || update_error "cannot stop service: $unit"
     state=$(systemctl show -p ActiveState --value "$unit") || update_error "cannot inspect stopped: $unit"
     [[ "$state" = inactive || "$state" = failed ]] || {
@@ -608,7 +608,7 @@ update_wait_jobs() {
     for script in "${update_jobs[@]}"; do
         update_wait "$script"
     done
-    for unit in "${update_stopped_services[@]}"; do
+    for unit in "${update_stoppedservices[@]}"; do
         state=$(systemctl show -p ActiveState --value "$unit") || update_error "cannot inspect stopped: $unit"
         [[ "$state" = inactive || "$state" = failed ]] || update_error "service restarted in update: $unit"
     done
@@ -664,9 +664,9 @@ update_resume() {
 
 update_finish() {
     update_resume
-    rm -f -- "${update_cron_file}.update-disabled" || update_error "cannot finish cron update: $(basename "$update_cron_file")"
+    rm -f -- "${update_cronfile}.update-disabled" || update_error "cannot finish cron update: $(basename "$update_cronfile")"
     trap - EXIT
-    unset UPDATE_CRON_OWNER
+    unset update_cronowner
 }
 
 update_cleanup() {
@@ -676,16 +676,16 @@ update_cleanup() {
         for unit in "${update_services[@]}"; do
             systemctl start "$unit" || warn "cannot resume $unit -alert"
         done
-        if (( update_cron_paused && ! update_cron_already_paused )); then
-            if (( update_cron_existed )); then
-                mv -T -- "${update_cron_file}.update-disabled" "$update_cron_file" \
+        if (( update_cronpaused && ! update_pausedbefore )); then
+            if (( update_cronexisted )); then
+                mv -T -- "${update_cronfile}.update-disabled" "$update_cronfile" \
                     || warn "cannot restore paused cron -alert"
             else
-                rm -f -- "${update_cron_file}.update-disabled" || warn "cannot clear paused cron -alert"
+                rm -f -- "${update_cronfile}.update-disabled" || warn "cannot clear paused cron -alert"
             fi
         fi
     else
-        if rm -f -- "$update_cron_file"; then
+        if rm -f -- "$update_cronfile"; then
             warn "update failed; cron remains disabled -alert"
         else
             warn "cannot keep project cron paused -alert"
@@ -709,7 +709,7 @@ cron_d_write() (
     (umask 077; : >> "${cron_file}.lock") || return 1
     exec 201>"${cron_file}.lock" || return 1
     flock -x 201 || return 1
-    if [ -e "${cron_file}.update-disabled" ] && [ "${UPDATE_CRON_OWNER:-}" != "$$" ]; then
+    if [ -e "${cron_file}.update-disabled" ] && [ "${update_cronowner:-}" != "$$" ]; then
         return 1
     fi
     [ ! -L "$cron_file" ] || return 1
@@ -1000,7 +1000,7 @@ query_port_listeners() {
 remove_wpad() {
     local port="$1"
     a2dissite -q wpad.conf &>/dev/null || true
-    rm -f "$wpad_vhost_enabled" "$wpad_vhost_dest"
+    rm -f "$wpad_vhostlink" "$wpad_vhostfile"
     rm -rf "$wpad_root"
     if [ -f "$apache_ports" ]; then
         sed -i -E "/^Listen [^[:space:]]*:${port}\$/d; /^Listen ${port}\$/d" "$apache_ports"
@@ -1012,7 +1012,7 @@ remove_wpad() {
 }
 
 wpad_failed() {
-    if ! remove_wpad "$wpad_port_value"; then
+    if ! remove_wpad "$wpad_portvalue"; then
         warn "cannot remove incomplete WPAD deployment -alert"
     fi
     abort "$1 -abort"
@@ -1025,12 +1025,12 @@ wpad_failed() {
 #      LAN address, so that clients can reach it
 # Prints the port and returns 0 when all three hold. Returns 1 when Squid is
 # not installed, 2 when it is installed but not running or not reachable on
-# the LAN address, and 3 when PYDHCP_SQUID_PORT is not a valid port.
-# PYDHCP_SQUID_PORT only replaces the port read from squid.conf (condition 3);
+# the LAN address, and 3 when pydhcp_squidport is not a valid port.
+# pydhcp_squidport only replaces the port read from squid.conf (condition 3);
 # conditions 1 and 2 are still checked.
 # Usage: detect_squid_port <server_ip>
 detect_squid_port() {
-    local server_ip="$1" pkg installed=0 port="${PYDHCP_SQUID_PORT:-}" addr
+    local server_ip="$1" pkg installed=0 port="${pydhcp_squidport:-}" addr
     for pkg in squid squid-openssl squid3; do
         if [[ "$(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null)" == *"ok installed"* ]]; then
             installed=1
@@ -1084,7 +1084,7 @@ EOF
             ;;
         1|2|3)
             if [ "$rc" = 3 ]; then
-                abort "PYDHCP_SQUID_PORT is not a valid port -abort"
+                abort "pydhcp_squidport is not a valid port -abort"
             elif [ "$rc" = 2 ]; then
                 warn "squid unreachable, PAC returns DIRECT -alert"
             else
@@ -1101,23 +1101,23 @@ EOF
 }
 
 # Deploys the WPAD/PAC server: Apache virtualhost, PAC file and Listen line.
-# Sets wpad_enabled_value to true only when the PAC answers.
+# Sets wpad_isenabled to true only when the PAC answers.
 deploy_wpad() {
     local server_ip="$1" lan_subnet="$2" lan_mask="$3"
 
-    wpad_enabled_value="false"
-    local apache_pkg missing_apache_packages=()
+    wpad_isenabled="false"
+    local apache_pkg apache_missingpackages=()
     for apache_pkg in apache2 apache2-bin apache2-data apache2-doc apache2-utils; do
         if ! dpkg-query -W -f='${Status}' "$apache_pkg" 2>/dev/null | grep -q "ok installed"; then
-            missing_apache_packages+=("$apache_pkg")
+            apache_missingpackages+=("$apache_pkg")
         fi
     done
-    if (( ${#missing_apache_packages[@]} > 0 )); then
+    if (( ${#apache_missingpackages[@]} > 0 )); then
         command -v apt-get >/dev/null 2>&1 || abort "apt-get is required to install Apache -abort"
         check_ipv4_interfaces
         check_internet
         refresh_packages
-        retry_cmd "install packages" env DEBIAN_FRONTEND=noninteractive apt-get install -y "${missing_apache_packages[@]}" \
+        retry_cmd "install packages" env DEBIAN_FRONTEND=noninteractive apt-get install -y "${apache_missingpackages[@]}" \
             || abort "cannot install Apache packages -abort"
     fi
     for apache_pkg in apache2 apache2-bin apache2-data apache2-doc apache2-utils; do
@@ -1143,14 +1143,14 @@ deploy_wpad() {
         && chmod 644 "$wpad_root/wpad.pac" \
         || wpad_failed "cannot set wpad.pac permissions"
 
-    install -m 644 -o root -g root "$script_dir/conf/wpad.conf" "$wpad_vhost_dest" \
+    install -m 644 -o root -g root "$script_dir/conf/wpad.conf" "$wpad_vhostfile" \
         || wpad_failed "cannot install wpad.conf"
-    sed -i -E "s|^<VirtualHost \*:[0-9]+>|<VirtualHost *:${wpad_port_value}>|" "$wpad_vhost_dest" \
+    sed -i -E "s|^<VirtualHost \*:[0-9]+>|<VirtualHost *:${wpad_portvalue}>|" "$wpad_vhostfile" \
         || wpad_failed "cannot set the wpad.conf port"
 
-    { grep -qxF "Listen ${server_ip}:${wpad_port_value}" "$apache_ports" \
-        || grep -qxF "Listen ${wpad_port_value}" "$apache_ports" \
-        || echo "Listen ${server_ip}:${wpad_port_value}" >> "$apache_ports"; } \
+    { grep -qxF "Listen ${server_ip}:${wpad_portvalue}" "$apache_ports" \
+        || grep -qxF "Listen ${wpad_portvalue}" "$apache_ports" \
+        || echo "Listen ${server_ip}:${wpad_portvalue}" >> "$apache_ports"; } \
         || wpad_failed "cannot write Apache ports.conf"
 
     a2ensite -q wpad.conf &>/dev/null \
@@ -1163,24 +1163,24 @@ deploy_wpad() {
         systemctl start apache2 || wpad_failed "cannot start apache2"
     fi
 
-    if ! wpad_http_code=$(curl -fsS --noproxy '*' --max-time 5 -o /dev/null --write-out '%{http_code}' "http://${server_ip}:${wpad_port_value}/wpad.pac") \
-       || [ "$wpad_http_code" != 200 ]; then
+    if ! wpad_httpcode=$(curl -fsS --noproxy '*' --max-time 5 -o /dev/null --write-out '%{http_code}' "http://${server_ip}:${wpad_portvalue}/wpad.pac") \
+       || [ "$wpad_httpcode" != 200 ]; then
         wpad_failed "wpad.pac is not served"
     fi
 
-    wpad_enabled_value="true"
-    info "PAC at http://${server_ip}:${wpad_port_value}/wpad.pac"
+    wpad_isenabled="true"
+    info "PAC at http://${server_ip}:${wpad_portvalue}/wpad.pac"
 }
 
 # Warns before the WPAD question when its port is not free. Never aborts.
 warn_wpad_port() {
     local port_listeners
-    if ! port_listeners=$(query_port_listeners tcp "$wpad_port_value"); then
-        warn "cannot check TCP port $wpad_port_value for WPAD -alert"
+    if ! port_listeners=$(query_port_listeners tcp "$wpad_portvalue"); then
+        warn "cannot check TCP port $wpad_portvalue for WPAD -alert"
         return 0
     fi
     if [ -n "$port_listeners" ]; then
-        warn "TCP port $wpad_port_value is in use; WPAD needs it free -alert"
+        warn "TCP port $wpad_portvalue is in use; WPAD needs it free -alert"
     fi
 }
 
@@ -1226,7 +1226,7 @@ choose_lan_interface() {
     if [ -n "$preset_iface" ]; then
         for iface_name in "${lan_candidates[@]}"; do
             if [ "$preset_iface" = "$iface_name" ]; then
-                lan_iface_answer="$preset_iface"
+                lan_ifaceanswer="$preset_iface"
                 return 0
             fi
         done
@@ -1250,7 +1250,7 @@ choose_lan_interface() {
         echo ""
         if [[ "$iface_choice" =~ $UH_UINT ]] && [ "${#iface_choice}" -le 5 ] \
            && [ "$iface_choice" -ge 1 ] && [ "$iface_choice" -le "${#lan_candidates[@]}" ]; then
-            lan_iface_answer="${lan_candidates[$((iface_choice - 1))]}"
+            lan_ifaceanswer="${lan_candidates[$((iface_choice - 1))]}"
             return 0
         fi
         info "invalid LAN interface selection -retry"
@@ -1476,16 +1476,16 @@ pydhcp_lan_default_route() {
 select_pydhcp_lan_settings() {
     local iface="$1" condition mask address prefix answer
     local lan_gateway lan_metric
-    lan_original_cidr="$lan_cidr_answer"
-    condition=$(lan_ipv4_condition "$iface" "${lan_original_cidr%/*}")
-    mask=$(pydhcp_lan_mask "${lan_original_cidr#*/}")
+    lan_originalcidr="$lan_cidranswer"
+    condition=$(lan_ipv4_condition "$iface" "${lan_originalcidr%/*}")
+    mask=$(pydhcp_lan_mask "${lan_originalcidr#*/}")
     pydhcp_lan_default_route "$iface" || abort "cannot identify the LAN default route -abort"
     case "$condition" in
         static)
             printf 'LAN %s: IPv4 %s, mask %s, gateway %s\n' \
-                "$iface" "${lan_original_cidr%/*}" "$mask" "${lan_gateway:-none}"
-            if (( ${lan_original_cidr#*/} < 31 )) &&
-                pydhcp_lan_host "${lan_original_cidr%/*}" "$lan_original_cidr"; then
+                "$iface" "${lan_originalcidr%/*}" "$mask" "${lan_gateway:-none}"
+            if (( ${lan_originalcidr#*/} < 31 )) &&
+                pydhcp_lan_host "${lan_originalcidr%/*}" "$lan_originalcidr"; then
                 while true; do
                     read -r -p 'Keep the LAN IPv4 settings? [Y/n]: ' answer \
                         || abort "cannot read LAN confirmation -abort"
@@ -1505,8 +1505,8 @@ select_pydhcp_lan_settings() {
         read -r -p "Enter LAN netmask [$mask]: " answer || abort "cannot read LAN mask -abort"
         prefix=$(pydhcp_lan_prefix "${answer:-$mask}") || prefix=
         if [[ -n "$prefix" ]] && pydhcp_lan_host "$address" "$address/$prefix"; then
-            lan_cidr_answer="$address/$prefix"
-            lan_change_requested=true
+            lan_cidranswer="$address/$prefix"
+            lan_changerequested=true
             return 0
         fi
         info "invalid LAN IPv4 or netmask -retry"
@@ -1641,7 +1641,7 @@ pydhcp_lan_stage_netplan() {
                 timeout -k 1s 8s netplan set --root-dir "$stage" "$lan_origin.gateway4=$lan_gateway" || return 1
             fi
         elif grep -Eq '(to: (-?default|0\.0\.0\.0/0)|^- to: ("default"|"0\.0\.0\.0/0"))$' <<< "$existing_routes"; then
-            [[ "$lan_gateway" == "$lan_previous_gateway" ]] || return 1
+            [[ "$lan_gateway" == "$lan_previousgateway" ]] || return 1
         else
             timeout -k 1s 8s netplan set --root-dir "$stage" \
                 "$lan_origin.routes=[{to: default, via: $lan_gateway, metric: $lan_metric}]" || return 1
@@ -1662,7 +1662,7 @@ pydhcp_lan_is_active() {
 
 apply_pydhcp_lan() (
     local iface="$1" old="$2" new="$3" temp file base current addresses address dns_raw
-    local lan_backend lan_origin lan_uuid lan_gateway lan_metric lan_previous_gateway
+    local lan_backend lan_origin lan_uuid lan_gateway lan_metric lan_previousgateway
     local committed=false changed=false mode old_condition
     local -a modified=() lan_dns=() options=()
     pydhcp_lan_is_active "$iface" "$old" || abort "LAN settings changed during setup -abort"
@@ -1671,7 +1671,7 @@ apply_pydhcp_lan() (
         || abort "cannot verify current LAN IPv4 -abort"
     pydhcp_lan_origin "$iface" || abort "cannot identify a supported LAN configuration -abort"
     pydhcp_lan_default_route "$iface" || abort "cannot identify the LAN default route -abort"
-    lan_previous_gateway="$lan_gateway"
+    lan_previousgateway="$lan_gateway"
     if [[ -n "$lan_gateway" ]]; then
         while [[ "$lan_gateway" == "${new%/*}" ]] || ! pydhcp_lan_host "$lan_gateway" "$new"; do
             read -r -p 'Enter LAN gateway for the new subnet: ' lan_gateway \
@@ -1867,7 +1867,7 @@ pydhcp_networkd_has_ipv4() {
 pydhcp_stage_networkd() {
     local file="$1" old="$2" new="$3"
     awk -v old="$old" -v new="$new" -v gateway="$lan_gateway" \
-        -v previous="$lan_previous_gateway" -v metric="$lan_metric" -v dns="${lan_dns[*]}" '
+        -v previous="$lan_previousgateway" -v metric="$lan_metric" -v dns="${lan_dns[*]}" '
         function finish_network() {
             print "DHCP=" (dhcp ~ /^(yes|true|on|1|ipv6)$/ ? "ipv6" : "no")
             print "Address=" new
@@ -1925,14 +1925,14 @@ read_lan_ipv4() {
     if [ -n "$preset_ip" ]; then
         for candidate_cidr in "${lan_addresses[@]}"; do
             if [ "${candidate_cidr%/*}" = "$preset_ip" ]; then
-                lan_cidr_answer="$candidate_cidr"
+                lan_cidranswer="$candidate_cidr"
                 return 0
             fi
         done
         abort "requested IPv4 is not configured on LAN -abort"
     fi
     if (( ${#lan_addresses[@]} == 1 )); then
-        lan_cidr_answer="${lan_addresses[0]}"
+        lan_cidranswer="${lan_addresses[0]}"
         return 0
     fi
     echo ""
@@ -1950,7 +1950,7 @@ read_lan_ipv4() {
         echo ""
         if [[ "$ipv4_choice" =~ $UH_UINT ]] && [ "${#ipv4_choice}" -le 5 ] \
            && [ "$ipv4_choice" -ge 1 ] && [ "$ipv4_choice" -le "${#lan_addresses[@]}" ]; then
-            lan_cidr_answer="${lan_addresses[$((ipv4_choice - 1))]}"
+            lan_cidranswer="${lan_addresses[$((ipv4_choice - 1))]}"
             return 0
         fi
         info "invalid LAN IPv4 selection -retry"
@@ -2061,7 +2061,7 @@ do_uninstall() {
     rm -f "$init_file"
     rm -f /etc/logrotate.d/pydhcp
     info "Removed /etc/logrotate.d/pydhcp"
-    rm -f -- "$pydhcp_log_file" "$pydhcp_log_file".*
+    rm -f -- "$pydhcp_logfile" "$pydhcp_logfile".*
     info "removed system files"
 
     rm -f /etc/cron.d/pydhcp /etc/cron.d/pydhcp.update-disabled
@@ -2075,12 +2075,12 @@ do_uninstall() {
             || warn "cannot remove the DNS lists module -alert"
     fi
 
-    remove_wpad "$wpad_port_value"
+    remove_wpad "$wpad_portvalue"
 
     [[ "$install_dir" == "/etc/pydhcp" ]] || abort "unexpected install dir: $install_dir -abort"
 
     # Remove the project and keep its ACL directory.
-    find "$install_dir" -mindepth 1 -maxdepth 1 ! -path "$acl_dhcp_dir" -exec rm -rf -- {} + \
+    find "$install_dir" -mindepth 1 -maxdepth 1 ! -path "$acl_dhcpdir" -exec rm -rf -- {} + \
         && info "removed $install_dir"
 
     if userdel "$daemon_owner" 2>/dev/null; then
@@ -2093,7 +2093,7 @@ do_uninstall() {
     systemctl daemon-reload
 
     info "pydhcpd has been removed from system"
-    rm -f "$pydhcp_log_file"
+    rm -f "$pydhcp_logfile"
 }
 
 # ------------------------------------------------------------------------------
@@ -2126,9 +2126,9 @@ do_update() {
         update_file "$script_dir/service/$file" "/etc/systemd/system/$file" 644 root:root
     done
     update_target /etc/logrotate.d/pydhcp
-    update_target "$pydhcp_log_file" 640
-    update_target "$update_cron_file"
-    update_target "${update_cron_file}.lock" 600
+    update_target "$pydhcp_logfile" 640
+    update_target "$update_cronfile"
+    update_target "${update_cronfile}.lock" 600
     update_preflight
     update_backup "$script_dir/tools/pybk.sh"
     # Restore missing Unbound remote-control credentials.
@@ -2163,14 +2163,14 @@ do_update() {
     update_wait_jobs
     update_apply
     deploy_dns_lists || update_error "cannot create the DNS lists"
-    if "$dns_lists_created" && systemctl is-active --quiet unbound; then
+    if "$dns_listscreated" && systemctl is-active --quiet unbound; then
         { unbound-checkconf >/dev/null && systemctl reload unbound; } \
             || warn "DNS lists not loaded, check unbound.conf.d -alert"
     fi
     repair_install_permissions
     # Repair the ACL directory modes set by --install; lists are never rewritten
-    acl_prepare "$acl_mac_dir" 700 600 "$acl_limited_file" "$acl_unlimited_file"
-    acl_prepare "$acl_dhcp_dir" 700 600 "$acl_block_file"
+    acl_prepare "$acl_macdir" 700 600 "$acl_limitedfile" "$acl_unlimitedfile"
+    acl_prepare "$acl_dhcpdir" 700 600 "$acl_blockfile"
     install -d -m 755 -o root -g root /etc/logrotate.d || update_error "cannot prepare logrotate directory"
     if ! cat > /etc/logrotate.d/pydhcp <<'PY_ROTATE'
 /var/log/pydhcp.log {
@@ -2191,7 +2191,7 @@ PY_ROTATE
     fi
     chown root:root /etc/logrotate.d/pydhcp && chmod 644 /etc/logrotate.d/pydhcp \
         || update_error "cannot set pydhcp logrotate permissions"
-    touch "$pydhcp_log_file" && chown "$daemon_owner:$daemon_owner" "$pydhcp_log_file" && chmod 640 "$pydhcp_log_file" \
+    touch "$pydhcp_logfile" && chown "$daemon_owner:$daemon_owner" "$pydhcp_logfile" && chmod 640 "$pydhcp_logfile" \
         || update_error "cannot set pydhcp log permissions"
     systemctl daemon-reload || update_error "cannot reload systemd configuration"
     # Name publication is required: enable and start it even if it was off
@@ -2220,9 +2220,9 @@ do_install() {
 
     local existing_config unbound_reused=false
     local -a existing_configs=() wpad_configs=() script_packages=()
-    local server_ip_answer netmask_answer local_subnet local_broadcast
-    local pool_start_answer pool_end_answer dns_answer domain_answer
-    local cleanup_answer ping_check_value conf_tmp
+    local serverip_answer netmask_answer local_subnet local_broadcast
+    local pool_startanswer pool_endanswer dns_answer domain_answer
+    local cleanup_answer ping_checkvalue conf_tmp
     if [ "$(dpkg-query -W -f='${db:Status-Status}' unbound 2>/dev/null)" = installed ]; then
         unbound_reused=true
     fi
@@ -2244,17 +2244,17 @@ do_install() {
     fi
 
     local lan_prefix server_number mask_number network_number broadcast_number
-    [[ "$lan_cidr_answer" =~ $UH_CIDR ]] || abort "cannot calculate LAN network -abort"
-    server_ip_answer="${lan_cidr_answer%/*}"
-    lan_prefix="${lan_cidr_answer#*/}"
+    [[ "$lan_cidranswer" =~ $UH_CIDR ]] || abort "cannot calculate LAN network -abort"
+    serverip_answer="${lan_cidranswer%/*}"
+    lan_prefix="${lan_cidranswer#*/}"
     netmask_answer=$(pydhcp_lan_mask "$lan_prefix")
-    server_number=$(pydhcp_ipv4_number "$server_ip_answer")
+    server_number=$(pydhcp_ipv4_number "$serverip_answer")
     mask_number=$(pydhcp_ipv4_number "$netmask_answer")
     network_number=$(( server_number & mask_number ))
     broadcast_number=$(( network_number | (0xffffffff ^ mask_number) ))
     local_subnet=$(pydhcp_ipv4_address "$network_number")
     local_broadcast=$(pydhcp_ipv4_address "$broadcast_number")
-    info "LAN IPv4: $lan_cidr_answer"
+    info "LAN IPv4: $lan_cidranswer"
 
     # POOL
     # Use full addresses and preserve the daemon's pool size and network guards
@@ -2281,18 +2281,18 @@ do_install() {
     (( pool_start <= pool_end )) || abort "LAN has no usable DHCP pool -abort"
     pool_defaults=("$(pydhcp_ipv4_address "$pool_start")" "$(pydhcp_ipv4_address "$pool_end")")
     while true; do
-        read -r -p "Enter pool start [${pool_defaults[0]}]: " pool_start_answer \
+        read -r -p "Enter pool start [${pool_defaults[0]}]: " pool_startanswer \
             || abort "cannot read pool start -abort"
-        pool_start_answer="${pool_start_answer:-${pool_defaults[0]}}"
-        read -r -p "Enter pool end [${pool_defaults[1]}]: " pool_end_answer \
+        pool_startanswer="${pool_startanswer:-${pool_defaults[0]}}"
+        read -r -p "Enter pool end [${pool_defaults[1]}]: " pool_endanswer \
             || abort "cannot read pool end -abort"
-        pool_end_answer="${pool_end_answer:-${pool_defaults[1]}}"
-        if ! [[ "$pool_start_answer" =~ $UH_IPV4 ]] || ! [[ "$pool_end_answer" =~ $UH_IPV4 ]]; then
+        pool_endanswer="${pool_endanswer:-${pool_defaults[1]}}"
+        if ! [[ "$pool_startanswer" =~ $UH_IPV4 ]] || ! [[ "$pool_endanswer" =~ $UH_IPV4 ]]; then
             info "invalid pool IPv4 address -retry"
             continue
         fi
-        start_number=$(pydhcp_ipv4_number "$pool_start_answer")
-        end_number=$(pydhcp_ipv4_number "$pool_end_answer")
+        start_number=$(pydhcp_ipv4_number "$pool_startanswer")
+        end_number=$(pydhcp_ipv4_number "$pool_endanswer")
         if (( network_number < start_number && start_number <= end_number &&
               end_number < broadcast_number && end_number - start_number < 65536 &&
               (server_number < start_number || server_number > end_number) )); then
@@ -2300,12 +2300,12 @@ do_install() {
         fi
         info "invalid pool: subnet, server, order or size -retry"
     done
-    info "Pool range: $pool_start_answer -> $pool_end_answer"
+    info "Pool range: $pool_startanswer -> $pool_endanswer"
 
     # DNS upstreams and local DHCP domain
     until is_dns1; do info "Invalid DNS format, try again -retry"; done
     until is_dns2; do info "Invalid DNS format, try again -retry"; done
-    dns_answer="$server_ip_answer"
+    dns_answer="$serverip_answer"
     info "DNS servers: $dns_answer"
     while true; do
         read -r -p "Enter local domain [home.arpa]: " domain_answer \
@@ -2322,12 +2322,12 @@ do_install() {
     ask_number "DHCP pool lease cleanup interval in seconds" "60" cleanup_answer
 
     # Optional features
-    wpad_enabled_value="false"
+    wpad_isenabled="false"
     local wpad_requested=false
-    if confirm "Deploy WPAD/PAC on port $wpad_port_value (DHCP option 252)?" "y" required; then
-        check_wpad_requirements "$server_ip_answer"
+    if confirm "Deploy WPAD/PAC on port $wpad_portvalue (DHCP option 252)?" "y" required; then
+        check_wpad_requirements "$serverip_answer"
         wpad_requested=true
-        for existing_config in "$apache_ports" "$wpad_vhost_dest" "$wpad_root/wpad.pac"; do
+        for existing_config in "$apache_ports" "$wpad_vhostfile" "$wpad_root/wpad.pac"; do
             [ ! -f "$existing_config" ] || wpad_configs+=("$existing_config")
         done
         if (( ${#wpad_configs[@]} > 0 )); then
@@ -2341,10 +2341,10 @@ do_install() {
         fi
     fi
 
-    if "$lan_change_requested"; then
-        apply_pydhcp_lan "$iface_selected" "$lan_original_cidr" "$lan_cidr_answer"
+    if "$lan_changerequested"; then
+        apply_pydhcp_lan "$iface_selected" "$lan_originalcidr" "$lan_cidranswer"
     else
-        check_static_lan "$iface_selected" "$server_ip_answer"
+        check_static_lan "$iface_selected" "$serverip_answer"
     fi
 
     for existing_config in "${existing_configs[@]}" "${wpad_configs[@]}"; do
@@ -2366,12 +2366,12 @@ do_install() {
     install_deps "${script_packages[@]}"
     install_deps unbound
     if "$wpad_requested"; then
-        deploy_wpad "$server_ip_answer" "$local_subnet" "$netmask_answer"
+        deploy_wpad "$serverip_answer" "$local_subnet" "$netmask_answer"
     fi
     # ping-check matches isc-dhcp-server's own default (on unless explicitly
     # disabled), so it is not prompted for -- edit PING_CHECK_ENABLED in
     # pydhcp.env afterward if your environment has strict ICMP firewall rules.
-    ping_check_value="true"
+    ping_checkvalue="true"
 
     # Create system group and user
     if ! getent group "$daemon_owner" &>/dev/null; then
@@ -2415,9 +2415,9 @@ do_install() {
     # overwritten). These lists are only consumed by the optional pyleases.sh
     # tool, but are created here unconditionally so their paths can be recorded
     # in pydhcp.env from the start -- not deferred until pyleases.sh first runs.
-    acl_prepare "$acl_mac_dir" 700 600 "$acl_limited_file" "$acl_unlimited_file"
-    acl_prepare "$acl_dhcp_dir" 700 600 "$acl_block_file"
-    info "ACL files present in $acl_mac_dir and $acl_dhcp_dir"
+    acl_prepare "$acl_macdir" 700 600 "$acl_limitedfile" "$acl_unlimitedfile"
+    acl_prepare "$acl_dhcpdir" 700 600 "$acl_blockfile"
+    info "ACL files present in $acl_macdir and $acl_dhcpdir"
 
     # Create pydhcp.env (preserved on update -- never overwritten). Single source
     # of truth for network, ACL-path and daemon-defaults values: pyleases.sh and
@@ -2441,23 +2441,23 @@ DAEMON_USER=pydhcpd
 DAEMON_GROUP=pydhcpd
 
 # Network
-SERVER_IP=$server_ip_answer
+SERVER_IP=$serverip_answer
 SERV_SUBNET=$local_subnet
 SERV_BROADCAST=$local_broadcast
 SERV_MASK=$netmask_answer
-SERV_INI_RANGE_BLOCK=$pool_start_answer
-SERV_END_RANGE_BLOCK=$pool_end_answer
+SERV_INI_RANGE_BLOCK=$pool_startanswer
+SERV_END_RANGE_BLOCK=$pool_endanswer
 SERV_DNS=$dns_answer
 SERV_DOMAIN=$domain_answer
 
 # ACL
-ACL_PATH=$acl_base_dir
-ACL_MAC_LIMITED=$acl_limited_file
-ACL_MAC_UNLIMITED=$acl_unlimited_file
+ACL_PATH=$acl_basedir
+ACL_MAC_LIMITED=$acl_limitedfile
+ACL_MAC_UNLIMITED=$acl_unlimitedfile
 
 # DHCP ACL
-ACL_DHCP_PATH=$acl_dhcp_dir
-ACL_BLOCK_FILE=$acl_block_file
+ACL_DHCP_PATH=$acl_dhcpdir
+ACL_BLOCK_FILE=$acl_blockfile
 
 # Leases
 CLEANUP_INTERVAL=$cleanup_answer
@@ -2465,9 +2465,9 @@ AUTHORIZED_LEASE_TIME=2592000
 QUARANTINE_DURATION=60
 
 # Features
-WPAD_ENABLED=$wpad_enabled_value
-WPAD_PORT=$wpad_port_value
-PING_CHECK_ENABLED=$ping_check_value
+WPAD_ENABLED=$wpad_isenabled
+WPAD_PORT=$wpad_portvalue
+PING_CHECK_ENABLED=$ping_checkvalue
 PING_TIMEOUT_SECONDS=1
 
 # Performance
@@ -2500,15 +2500,15 @@ ENVEOF
     conf_tmp=$(mktemp "$install_dir/.pydhcpd.conf.XXXXXX") || abort "cannot create temp file -abort"
     cp -f "$core_dir/pydhcpd.conf" "$conf_tmp" \
         || abort "cannot copy pydhcpd.conf -abort"
-    sed -i "s|^server-identifier .*|server-identifier ${server_ip_answer};|" "$conf_tmp" \
+    sed -i "s|^server-identifier .*|server-identifier ${serverip_answer};|" "$conf_tmp" \
         || abort "cannot edit pydhcpd.conf -abort"
     sed -i "s|subnet [0-9.]* netmask [0-9.]*|subnet ${local_subnet} netmask ${netmask_answer}|" "$conf_tmp" \
         || abort "cannot edit pydhcpd.conf -abort"
-    sed -i "s|option routers .*;|option routers ${server_ip_answer};|" "$conf_tmp" \
+    sed -i "s|option routers .*;|option routers ${serverip_answer};|" "$conf_tmp" \
         || abort "cannot edit pydhcpd.conf -abort"
     sed -i "s|option broadcast-address .*;|option broadcast-address ${local_broadcast};|" "$conf_tmp" \
         || abort "cannot edit pydhcpd.conf -abort"
-    sed -i "s|range [0-9.]* [0-9.]*;|range $pool_start_answer $pool_end_answer;|" "$conf_tmp" \
+    sed -i "s|range [0-9.]* [0-9.]*;|range $pool_startanswer $pool_endanswer;|" "$conf_tmp" \
         || abort "cannot edit pydhcpd.conf -abort"
     sed -i "s|option domain-name-servers .*;|option domain-name-servers ${dns_answer};|" "$conf_tmp" \
         || abort "cannot edit pydhcpd.conf -abort"
@@ -2522,13 +2522,13 @@ ENVEOF
         || abort "cannot edit pydhcpd.conf -abort"
     sed -i "/pool {/,/}/ s|max-lease-time .*;|max-lease-time ${cleanup_answer};|" "$conf_tmp" \
         || abort "cannot edit pydhcpd.conf -abort"
-    if [[ "$wpad_enabled_value" == "true" ]]; then
+    if [[ "$wpad_isenabled" == "true" ]]; then
         sed -i "s|# option wpad code 252 = text;|option wpad code 252 = text;|" "$conf_tmp" \
             || abort "cannot edit pydhcpd.conf -abort"
-        sed -i "s|# option wpad \"http://SERVER_IP:[0-9]*/wpad.pac\";|option wpad \"http://${server_ip_answer}:${wpad_port_value}/wpad.pac\";|" "$conf_tmp" \
+        sed -i "s|# option wpad \"http://SERVER_IP:[0-9]*/wpad.pac\";|option wpad \"http://${serverip_answer}:${wpad_portvalue}/wpad.pac\";|" "$conf_tmp" \
             || abort "cannot edit pydhcpd.conf -abort"
     else
-        sed -i "s|# option wpad \"http://SERVER_IP:[0-9]*/wpad.pac\";|# option wpad \"http://${server_ip_answer}:${wpad_port_value}/wpad.pac\";|" "$conf_tmp" \
+        sed -i "s|# option wpad \"http://SERVER_IP:[0-9]*/wpad.pac\";|# option wpad \"http://${serverip_answer}:${wpad_portvalue}/wpad.pac\";|" "$conf_tmp" \
             || abort "cannot edit pydhcpd.conf -abort"
     fi
     if ! mv -fT -- "$conf_tmp" "$core_dir/pydhcpd.conf"; then
@@ -2554,7 +2554,7 @@ ENVEOF
     local forward_config
     forward_config=$(
         sed -z 's/\r\n\?/\n/g' "$script_dir/conf/forward.conf" |
-            sed -e "s|192\.168\.0\.10|$server_ip_answer|g" \
+            sed -e "s|192\.168\.0\.10|$serverip_answer|g" \
                 -e "s|192\.168\.0\.0/24|$local_subnet/$lan_prefix|g" \
                 -e "s|home\.arpa|$domain_answer|g" \
                 -e "/^    forward-addr: 1\.1\.1\.2$/ { s|1\.1\.1\.2|$dns_new1|; b; }" \
@@ -2629,9 +2629,9 @@ DNS_DEFAULTS
         || abort "cannot install init.d/pydhcpd -abort"
 
     # Create log file if it does not exist, ensure correct ownership/permissions
-    { [ -f "$pydhcp_log_file" ] || touch "$pydhcp_log_file"; } \
-        && chown "$daemon_owner":"$daemon_owner" "$pydhcp_log_file" \
-        && chmod 640 "$pydhcp_log_file" \
+    { [ -f "$pydhcp_logfile" ] || touch "$pydhcp_logfile"; } \
+        && chown "$daemon_owner":"$daemon_owner" "$pydhcp_logfile" \
+        && chmod 640 "$pydhcp_logfile" \
         || abort "cannot prepare pydhcp.log -abort"
 
     # Deploy logrotate config
@@ -2712,11 +2712,11 @@ do_status() {
 
     echo ""
     echo "=== Log ==="
-    if [[ -f "$pydhcp_log_file" ]]; then
-        echo "$pydhcp_log_file (last 10):"
-        tail -10 "$pydhcp_log_file" | sed 's/^/ /'
+    if [[ -f "$pydhcp_logfile" ]]; then
+        echo "$pydhcp_logfile (last 10):"
+        tail -10 "$pydhcp_logfile" | sed 's/^/ /'
     else
-        echo "$pydhcp_log_file not found"
+        echo "$pydhcp_logfile not found"
     fi
     echo ""
 }

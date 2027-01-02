@@ -213,7 +213,7 @@ UH_UINT='^(0|[1-9][0-9]*)$'
 
 module_name="pydhcp"
 module_dir="/usr/share/webmin/$module_name"
-module_conf_dir="/etc/webmin/$module_name"
+webmin_confdir="/etc/webmin/$module_name"
 
 # ------------------------------------------------------------------------------
 # FUNCTIONS
@@ -288,7 +288,7 @@ install_module() {
         install_webmin || return 1
     fi
 
-    for module_subdir in "$module_dir/images" "$module_dir/lang" "$module_dir/help" "$module_conf_dir"; do
+    for module_subdir in "$module_dir/images" "$module_dir/lang" "$module_dir/help" "$webmin_confdir"; do
         if ! mkdir -p "$module_subdir"; then
             abort "cannot create $module_subdir -abort"
         fi
@@ -938,7 +938,7 @@ ICONEOF
         warn "cannot write module icon -alert"
     fi
 
-    chown -R root:root "$module_dir" "$module_conf_dir"
+    chown -R root:root "$module_dir" "$webmin_confdir"
     chmod -R 755 "$module_dir"
     chmod 644 "$module_dir"/module.info* "$module_dir/lang/"* "$module_dir/help/"* "$module_dir/CHANGELOG" 2>/dev/null || true
     chmod 755 "$module_dir"/*.cgi 2>/dev/null || true
@@ -967,7 +967,7 @@ ICONEOF
     fi
 
     info "module installed in $module_dir"
-    info "module config in $module_conf_dir"
+    info "module config in $webmin_confdir"
     webmin_port=$(awk -F= '$1 == "port" {print $2; exit}' /etc/webmin/miniserv.conf 2>/dev/null) || webmin_port=""
     if [[ "$webmin_port" =~ $UH_UINT ]] && (( ${#webmin_port} <= 5 && webmin_port >= 1 && webmin_port <= 65535 )); then
         info "module URL https://localhost:${webmin_port}/pydhcp/"
@@ -988,7 +988,7 @@ uninstall_module() {
         return 0
     fi
 
-    if ! rm -rf "$module_dir" "$module_conf_dir"; then
+    if ! rm -rf "$module_dir" "$webmin_confdir"; then
         err "cannot remove module directories -abort"
         return 1
     fi
